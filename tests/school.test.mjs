@@ -106,6 +106,22 @@ test("assessment scoring auto-grades written math and excludes teacher-review an
     });
 });
 
+test("written math grading accepts equivalent fractions, decimals, and simple equations", () => {
+    const questions = [
+        { type: "written", prompt: "Fraction", correctAnswer: "1/2" },
+        { type: "written", prompt: "Decimal", correctAnswer: "0.5" },
+        { type: "written", prompt: "Equation", correctAnswer: "x = 4" },
+        { type: "written", prompt: "Equation value", correctAnswer: "x=4" },
+        { type: "written", prompt: "Different variable", correctAnswer: "x=4" },
+        { type: "written", prompt: "Different value", correctAnswer: "1/2" }
+    ];
+    assert.deepEqual(scoreAssessment(questions, ["0.5", "0.50", "x=4", "4", "y=4", "0.6"]), {
+        score: 4,
+        totalQuestions: 6,
+        reviewCount: 0
+    });
+});
+
 test("shared assessment state ignores editable subject fields and fails closed for calculator", () => {
     const stored = new Map();
     const originalStorage = globalThis.localStorage;

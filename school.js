@@ -145,6 +145,46 @@ export function normalizeAssessmentQuestions(questions, subject = "math") {
     });
 }
 
+function parseMathNumber(value) {
+    const decimalPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+    if (decimalPattern.test(value)) {
+        const number = Number(value);
+        return Number.isFinite(number) ? number : null;
+    }
+
+    const fraction = value.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\/([+-]?(?:\d+(?:\.\d*)?|\.\d+))$/);
+    if (!fraction) return null;
+    const numerator = Number(fraction[1]);
+    const denominator = Number(fraction[2]);
+    if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator === 0) return null;
+    return numerator / denominator;
+}
+
+function parseWrittenMathAnswer(value) {
+    const normalized = String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    const compact = normalized.replace(/\s/g, "");
+    const number = parseMathNumber(compact);
+    if (number !== null) return { number, variable: null };
+
+    const equation = compact.match(/^([a-z])=(.+)$/) || compact.match(/^(.+)=([a-z])$/);
+    if (!equation) return { text: normalized };
+    const variable = /^[a-z]$/.test(equation[1]) ? equation[1] : equation[2];
+    const valueSide = variable === equation[1] ? equation[2] : equation[1];
+    const equationNumber = parseMathNumber(valueSide);
+    return equationNumber === null ? { text: normalized } : { number: equationNumber, variable };
+}
+
+function writtenMathAnswersMatch(answer, correctAnswer) {
+    const parsedAnswer = parseWrittenMathAnswer(answer);
+    const parsedCorrectAnswer = parseWrittenMathAnswer(correctAnswer);
+    if ("number" in parsedAnswer && "number" in parsedCorrectAnswer) {
+        return parsedAnswer.number === parsedCorrectAnswer.number
+            && (!parsedAnswer.variable || !parsedCorrectAnswer.variable || parsedAnswer.variable === parsedCorrectAnswer.variable);
+    }
+    return "text" in parsedAnswer && "text" in parsedCorrectAnswer && parsedAnswer.text !== ""
+        && parsedAnswer.text === parsedCorrectAnswer.text;
+}
+
 export function scoreAssessment(questions, answers) {
     if (!Array.isArray(questions) || !Array.isArray(answers) || questions.length !== answers.length) {
         throw new Error("Answers must match the assessment question count.");
@@ -153,9 +193,7 @@ export function scoreAssessment(questions, answers) {
     const score = questions.reduce((total, question, index) => {
         if (question.requiresReview) return total;
         if (question.type === "written") {
-            const answer = String(answers[index] ?? "").trim().toLowerCase();
-            const correctAnswer = String(question.correctAnswer ?? "").trim().toLowerCase();
-            return total + (answer && answer === correctAnswer ? 1 : 0);
+            return total + (writtenMathAnswersMatch(answers[index], question.correctAnswer) ? 1 : 0);
         }
         return total + (Number(answers[index]) === question.correctAnswer ? 1 : 0);
     }, 0);
@@ -518,9 +556,7 @@ async function renderAssessmentResults(testId) {
                                 return `<li>${escapeHtml(question.prompt)}<br><span style="color:#ffd27a;white-space:pre-wrap;">Student: ${escapeHtml(answers[index] || "No answer")} · Teacher review required</span></li>`;
                             }
                             const answerIsWritten = question.type === "written";
-                            const selected = answerIsWritten
-                                ? String(answers[index] ?? "").trim().toLowerCase()
-                                : Number(answers[index]);
+                            const selected = answerIsWritten ? null : Number(answers[index]);
                             const answerLabel = answerIsWritten
                                 ? String(answers[index] || "No answer")
                                 : question.options?.[selected] || "No answer";
@@ -528,7 +564,7 @@ async function renderAssessmentResults(testId) {
                                 ? question.correctAnswer || "Unavailable"
                                 : question.options?.[question.correctAnswer] || "Unavailable";
                             const isCorrect = answerIsWritten
-                                ? selected === String(question.correctAnswer ?? "").trim().toLowerCase()
+                                ? writtenMathAnswersMatch(answers[index], question.correctAnswer)
                                 : selected === question.correctAnswer;
                             return `<li>${escapeHtml(question.prompt)}<br><span style="color:${isCorrect ? "#72d99a" : "#ff9b9b"};white-space:pre-wrap;">Student: ${escapeHtml(answerLabel)}</span> · Correct: ${escapeHtml(correctLabel)}</li>`;
                         }).join("")}</ol>
