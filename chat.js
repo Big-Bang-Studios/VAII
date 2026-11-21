@@ -4,6 +4,10 @@ const CONTACTS_KEY = "vaii_chat_contacts_v2";
 const CHAT_KEYS_KEY = "vaii_chat_e2ee_keys_v1";
 const PENDING_INVITES_KEY = "vaii_chat_e2ee_invites_v1";
 const FIRESTORE_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-firestore.js`;
+const MAX_CHAT_IMAGE_BYTES = 500 * 1024;
+const MAX_CHAT_PAYLOAD_BYTES = Math.ceil(MAX_CHAT_IMAGE_BYTES / 3) * 4 + 8192;
+const CHAT_IMAGE_PREFIX = "VAII_CHAT_IMAGE_V1:";
+const CHAT_IMAGE_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 
 let firebaseModulesPromise = null;
 let firebaseApp = null;
@@ -231,17 +235,49 @@ export async function encryptChatMessage(plaintext, key) {
     if (typeof plaintext !== "string" || !plaintext.trim() || plaintext.length > 500) {
         throw new Error("Message must contain 1–500 characters of text.");
     }
+    return encryptChatPayload(plaintext.trim(), key);
+}
+
+async function encryptChatPayload(plaintext, key) {
+    const plaintextBytes = new TextEncoder().encode(plaintext);
+    if (!plaintextBytes.length || plaintextBytes.length > MAX_CHAT_PAYLOAD_BYTES) {
+        throw new Error("Image message exceeds the encrypted chat size limit.");
+    }
     const cryptoApi = getWebCrypto();
     const iv = cryptoApi.getRandomValues(new Uint8Array(12));
     const ciphertext = await cryptoApi.subtle.encrypt(
         { name: "AES-GCM", iv },
         key,
-        new TextEncoder().encode(plaintext.trim())
+        plaintextBytes
     );
     return {
         ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
         iv: bytesToBase64(iv)
     };
+}
+
+export async function encryptChatImage(file, caption, key) {
+    if (!file || typeof file.arrayBuffer !== "function" || !CHAT_IMAGE_TYPES.has(file.type)) {
+        throw new Error("Choose a JPEG, PNG, GIF, or WebP image.");
+    }
+    const normalizedCaption = String(caption ?? "").trim();
+    if (normalizedCaption.length > 500) {
+        throw new Error("Image captions must be no longer than 500 characters.");
+    }
+    if (file.size > MAX_CHAT_IMAGE_BYTES) {
+        throw new Error("Images must be 500 KB or smaller.");
+    }
+    const imageBytes = new Uint8Array(await file.arrayBuffer());
+    if (!imageBytes.length || imageBytes.length > MAX_CHAT_IMAGE_BYTES) {
+        throw new Error("Images must be between 1 byte and 500 KB.");
+    }
+    const payload = CHAT_IMAGE_PREFIX + JSON.stringify({
+        mimeType: file.type,
+        name: String(file.name || "Image").slice(0, 255),
+        data: bytesToBase64(imageBytes),
+        caption: normalizedCaption
+    });
+    return encryptChatPayload(payload, key);
 }
 
 export async function decryptChatMessage(ciphertext, iv, key) {
@@ -254,6 +290,33 @@ export async function decryptChatMessage(ciphertext, iv, key) {
         encryptedBytes
     );
     return new TextDecoder().decode(plaintext);
+}
+
+export function parseChatMessageContent(content) {
+    if (typeof content !== "string" || !content.startsWith(CHAT_IMAGE_PREFIX)) {
+        return { type: "text", text: typeof content === "string" ? content : "" };
+    }
+    let image;
+    try {
+        image = JSON.parse(content.slice(CHAT_IMAGE_PREFIX.length));
+    } catch {
+        throw new Error("Invalid encrypted chat image.");
+    }
+    if (!image || typeof image !== "object" || !CHAT_IMAGE_TYPES.has(image.mimeType) ||
+        typeof image.name !== "string" || image.name.length > 255 ||
+        typeof image.data !== "string" || typeof image.caption !== "string" || image.caption.length > 500) {
+        throw new Error("Invalid encrypted chat image.");
+    }
+    let imageBytes;
+    try {
+        imageBytes = base64ToBytes(image.data);
+    } catch {
+        throw new Error("Invalid encrypted chat image.");
+    }
+    if (!imageBytes.length || imageBytes.length > MAX_CHAT_IMAGE_BYTES) {
+        throw new Error("Invalid encrypted chat image.");
+    }
+    return { type: "image", mimeType: image.mimeType, name: image.name, data: image.data, caption: image.caption };
 }
 
 export function createChatMessage(senderId, senderName, ciphertext, iv, createdAt) {
@@ -559,14 +622,36 @@ function renderMessages(messages) {
             }
             heading.append(sender, time);
 
-            const text = document.createElement("p");
-            text.textContent = typeof message.text === "string" ? message.text : "";
-            item.append(heading, text);
+            item.append(heading);
+            const content = message.content || { type: "text", text: message.text };
+            if (content.type === "image") {
+                const image = document.createElement("img");
+                image.className = "vaii-chat-image";
+                image.src = `data:${content.mimeType};base64,${content.data}`;
+                image.alt = content.name || "Shared image";
+                image.loading = "lazy";
+                item.append(image);
+                if (content.caption) {
+                    const caption = document.createElement("p");
+                    caption.textContent = content.caption;
+                    item.append(caption);
+                }
+            } else if (content.text) {
+                const text = document.createElement("p");
+                text.textContent = content.text;
+                item.append(text);
+            }
             elements.messages.append(item);
         });
     }
 
     elements.messages.scrollTop = elements.messages.scrollHeight;
+}
+
+function clearSelectedImage() {
+    elements.imageInput.value = "";
+    elements.imageName.textContent = "";
+    elements.imageName.hidden = true;
 }
 
 function closeContactChat() {
@@ -579,6 +664,7 @@ function closeContactChat() {
     activeRoomKeyContactId = null;
     activeRoomId = null;
     messageSnapshotSequence++;
+    clearSelectedImage();
     elements.encryptionNotice.hidden = true;
     overlay.hidden = true;
 
@@ -608,6 +694,8 @@ function endActiveRoomLocally(message) {
     elements.encryptionNotice.hidden = true;
     elements.messages.replaceChildren();
     elements.composer.disabled = true;
+    elements.imageInput.disabled = true;
+    elements.imageButton.disabled = true;
     elements.send.disabled = true;
     elements.endRoom.disabled = true;
     setStatus(message);
@@ -733,11 +821,14 @@ async function selectContact(contact) {
     elements.endRoom.disabled = true;
     messageSnapshotSequence++;
     activeContact = contact;
+    clearSelectedImage();
     elements.contactName.textContent = getContactDisplayName(contact);
     elements.contactId.textContent = contact.id;
     elements.encryptionNotice.hidden = true;
     elements.messages.replaceChildren();
     elements.composer.disabled = true;
+    elements.imageInput.disabled = true;
+    elements.imageButton.disabled = true;
     elements.send.disabled = true;
     renderContacts();
     setStatus("Establishing encrypted connection…");
@@ -769,6 +860,8 @@ async function selectContact(contact) {
         activeRoomId = roomId;
         elements.encryptionNotice.hidden = false;
         elements.composer.disabled = false;
+        elements.imageInput.disabled = false;
+        elements.imageButton.disabled = false;
         elements.send.disabled = false;
         elements.endRoom.disabled = false;
         const messagesQuery = firebase.query(
@@ -785,10 +878,12 @@ async function selectContact(contact) {
                     try {
                         return {
                             ...message,
-                            text: await decryptChatMessage(message.ciphertext, message.iv, currentKey)
+                            content: parseChatMessageContent(
+                                await decryptChatMessage(message.ciphertext, message.iv, currentKey)
+                            )
                         };
                     } catch {
-                        return { ...message, text: "[Decryption error]" };
+                        return { ...message, content: { type: "text", text: "[Decryption error]" } };
                     }
                 })).then(messages => {
                     if (overlay.hidden ||
@@ -862,8 +957,9 @@ function addContact(userId, name = "") {
 
 async function sendMessage() {
     const text = elements.composer.value.trim();
-    if (!text) return;
-    if (["exit", "/exit", "quit", "/quit"].includes(text.toLowerCase())) {
+    const image = elements.imageInput.files?.[0] || null;
+    if (!text && !image) return;
+    if (!image && ["exit", "/exit", "quit", "/quit"].includes(text.toLowerCase())) {
         closeContactChat();
         return;
     }
@@ -883,7 +979,9 @@ async function sendMessage() {
         return;
     }
     elements.send.disabled = true;
-    setStatus("Sending…");
+    elements.imageInput.disabled = true;
+    elements.imageButton.disabled = true;
+    setStatus(image ? "Sending image…" : "Sending…");
     try {
         const user = await getAuthenticatedUser();
         if (user.uid === contact.id) {
@@ -894,7 +992,9 @@ async function sendMessage() {
             [user.uid]: getDisplayName(),
             [contact.id]: contact.name
         }, inviteKey.inviteId);
-        const encrypted = await encryptChatMessage(text, key);
+        const encrypted = image
+            ? await encryptChatImage(image, text, key)
+            : await encryptChatMessage(text, key);
         const message = createChatMessage(
             user.uid,
             getDisplayName(),
@@ -907,6 +1007,7 @@ async function sendMessage() {
             message
         );
         elements.composer.value = "";
+        clearSelectedImage();
         if (!overlay.hidden && activeContact?.id === contact.id) {
             setStatus("Connected");
             elements.composer.focus();
@@ -914,7 +1015,10 @@ async function sendMessage() {
     } catch (error) {
         setStatus(`Could not send message: ${error.message}`, true);
     } finally {
-        elements.send.disabled = !activeContact || activeRoomKeyContactId !== activeContact.id;
+        const chatUnavailable = !activeContact || activeRoomKeyContactId !== activeContact.id;
+        elements.send.disabled = chatUnavailable;
+        elements.imageInput.disabled = chatUnavailable;
+        elements.imageButton.disabled = chatUnavailable;
     }
 }
 
@@ -997,9 +1101,13 @@ function createChatOverlay() {
         .vaii-chat-message-heading strong { color: #7ee787; font-size: 12px; white-space: nowrap; }
         .vaii-chat-message-heading time { color: #8b949e; font-size: 10px; white-space: nowrap; margin-left: auto; }
         .vaii-chat-message p { white-space: pre-wrap; margin: 6px 0 0; }
+        .vaii-chat-image { display: block; max-width: 100%; max-height: 480px; object-fit: contain; margin-top: 6px; border-radius: 6px; }
         .vaii-chat-empty { margin: auto; color: #8b949e; text-align: center; padding: 12px; }
-        .vaii-chat-composer { padding: 14px 20px 20px; border-top: 1px solid #30363d; }
-        .vaii-chat-composer input:disabled { opacity: .55; }
+        .vaii-chat-composer { display: flex; align-items: center; gap: 8px; padding: 14px 20px 20px; border-top: 1px solid #30363d; }
+        .vaii-chat-composer input:disabled, .vaii-chat-composer button:disabled { opacity: .55; }
+        .vaii-chat-image-input { display: none; }
+        .vaii-chat-image-name { min-width: 0; color: #8b949e; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .vaii-chat-composer #vaii-chat-message-input { min-width: 0; flex: 1; }
         @media (max-width: 680px) {
             .vaii-chat-sidebar { width: 40%; min-width: 145px; padding: 12px; gap: 14px; }
             .vaii-chat-main { min-width: 0; }
@@ -1058,7 +1166,10 @@ function createChatOverlay() {
             </div>
             <div class="vaii-chat-messages" id="vaii-chat-messages" aria-live="polite"></div>
             <div class="vaii-chat-composer">
-                <input id="vaii-chat-message-input" maxlength="500" placeholder="Select a contact to start chatting" disabled>
+                <input id="vaii-chat-image-input" class="vaii-chat-image-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp" disabled aria-label="Choose an image">
+                <button class="vaii-chat-button" id="vaii-chat-image-button" type="button" disabled aria-label="Attach an image">Image</button>
+                <span class="vaii-chat-image-name" id="vaii-chat-image-name" hidden></span>
+                <input id="vaii-chat-message-input" maxlength="500" placeholder="Select a contact to start chatting" disabled aria-label="Message or image caption">
                 <button class="vaii-chat-button" id="vaii-chat-send" type="button" disabled>Send</button>
             </div>
         </main>
@@ -1081,6 +1192,9 @@ function createChatOverlay() {
         status: overlay.querySelector("#vaii-chat-status"),
         encryptionNotice: overlay.querySelector("#vaii-chat-encryption-notice"),
         messages: overlay.querySelector("#vaii-chat-messages"),
+        imageInput: overlay.querySelector("#vaii-chat-image-input"),
+        imageButton: overlay.querySelector("#vaii-chat-image-button"),
+        imageName: overlay.querySelector("#vaii-chat-image-name"),
         composer: overlay.querySelector("#vaii-chat-message-input"),
         send: overlay.querySelector("#vaii-chat-send"),
         endRoom: overlay.querySelector("#vaii-chat-end-room"),
@@ -1149,6 +1263,25 @@ function createChatOverlay() {
         if (event.key === "Enter") addContactFromInput();
     });
     elements.send.addEventListener("click", sendMessage);
+    elements.imageButton.addEventListener("click", () => elements.imageInput.click());
+    elements.imageInput.addEventListener("change", () => {
+        const file = elements.imageInput.files?.[0];
+        if (!file) {
+            elements.imageName.hidden = true;
+            elements.imageName.textContent = "";
+            return;
+        }
+        if (!CHAT_IMAGE_TYPES.has(file.type) || file.size < 1 || file.size > MAX_CHAT_IMAGE_BYTES) {
+            elements.imageInput.value = "";
+            elements.imageName.hidden = true;
+            elements.imageName.textContent = "";
+            setStatus("Choose a JPEG, PNG, GIF, or WebP image that is 500 KB or smaller.", true);
+            return;
+        }
+        elements.imageName.textContent = file.name;
+        elements.imageName.hidden = false;
+        setStatus("Image attached. Add a caption or send it now.");
+    });
     elements.endRoom.addEventListener("click", endActiveChatRoom);
     elements.composer.addEventListener("keydown", event => {
         if (event.key === "Enter") {
@@ -1184,6 +1317,8 @@ export function openContactChat(contactId = "", contactName = "", inviteMaterial
     elements.username.textContent = getDisplayName();
     renderContacts();
     elements.composer.disabled = true;
+    elements.imageInput.disabled = true;
+    elements.imageButton.disabled = true;
     elements.send.disabled = true;
     elements.endRoom.disabled = true;
     elements.add.disabled = true;
@@ -1218,6 +1353,8 @@ export function openContactChat(contactId = "", contactName = "", inviteMaterial
         elements.contactName.textContent = "Select a contact";
         elements.contactId.textContent = "";
         elements.composer.disabled = true;
+        elements.imageInput.disabled = true;
+        elements.imageButton.disabled = true;
         elements.send.disabled = true;
         elements.endRoom.disabled = true;
         elements.messages.replaceChildren();

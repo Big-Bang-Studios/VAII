@@ -29,7 +29,7 @@ service cloud.firestore {
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.ciphertext is string
           && request.resource.data.ciphertext.size() > 0
-          && request.resource.data.ciphertext.size() <= 2000
+          && request.resource.data.ciphertext.size() <= 950000
           && request.resource.data.iv is string
           && request.resource.data.iv.size() >= 16
           && request.resource.data.iv.size() <= 32

@@ -13,6 +13,7 @@ const {
     decryptChatMessage,
     deriveChatRoomKey,
     encryptChatMessage,
+    encryptChatImage,
     endChatRoom,
     ensureChatRoom,
     getOtherRoomParticipant,
@@ -21,7 +22,8 @@ const {
     hasExpectedRoomParticipants,
     mergeDiscoveredRoomContacts,
     mergeMessageDisplayName,
-    normalizeChatUserId
+    normalizeChatUserId,
+    parseChatMessageContent
 } = chatModule;
 globalThis.window = { crypto: webcrypto };
 const inviteId = Buffer.alloc(16, 1).toString("base64url");
@@ -408,4 +410,33 @@ test("message encryption rejects empty or overlong plaintext and malformed key m
     await assert.rejects(encryptChatMessage("  ", key), /1–500/);
     await assert.rejects(encryptChatMessage("x".repeat(501), key), /1–500/);
     await assert.rejects(deriveChatRoomKey("not-a-key", "uid-a", "uid-b"), /shared invite secret/);
+});
+
+test("chat image messages are encrypted and parsed without changing legacy text messages", async () => {
+    const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
+    const file = new Blob([Uint8Array.from([137, 80, 78, 71])], { type: "image/png" });
+    Object.defineProperty(file, "name", { value: "math.png" });
+    const encrypted = await encryptChatImage(file, "My work", key);
+    const plaintext = await decryptChatMessage(encrypted.ciphertext, encrypted.iv, key);
+
+    assert.deepEqual(parseChatMessageContent(plaintext), {
+        type: "image",
+        mimeType: "image/png",
+        name: "math.png",
+        data: "iVBORw==",
+        caption: "My work"
+    });
+    assert.deepEqual(parseChatMessageContent("hello"), { type: "text", text: "hello" });
+});
+
+test("chat image messages reject unsupported types and oversized files", async () => {
+    const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
+    await assert.rejects(
+        encryptChatImage({ type: "image/svg+xml", size: 1, arrayBuffer: async () => new ArrayBuffer(1) }, "", key),
+        /JPEG, PNG, GIF, or WebP/
+    );
+    await assert.rejects(
+        encryptChatImage({ type: "image/png", size: 512 * 1024 + 1, arrayBuffer: async () => new ArrayBuffer(1) }, "", key),
+        /500 KB/
+    );
 });
