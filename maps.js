@@ -1,5 +1,7 @@
 const DEVELOPER_MODE_KEY = "vaii_developer_mode";
 const MAPS_PREFERENCES_KEY = "vaii_maps_preferences_v1";
+const MAPS_FAVORITES_KEY = "vaii_maps_favorite_places_v1";
+const MAX_MAP_FAVORITES = 30;
 const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
 const MAX_PRINTABLE_ROUTE_STEPS = 10;
@@ -14,12 +16,31 @@ let destinationMarker = null;
 let activeRoute = null;
 let currentLocation = null;
 let currentRoute = null;
+let currentDestination = null;
+let favoritePlaces = [];
+let contactLocationMarkers = new Map();
+let contactLocationTimers = new Map();
+let unsubscribeContactLocations = null;
+let contactLocationsRequestId = 0;
 let navigationWatchId = null;
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
 let screenWakeLock = null;
 let screenWakeLockRequestId = 0;
+let contactSharing = null;
+
+export function configureMapsContactSharing(services) {
+    if (!services ||
+        typeof services.getActiveContactLocationShares !== "function" ||
+        typeof services.getSavedChatContacts !== "function" ||
+        typeof services.requestContactLocationShare !== "function" ||
+        typeof services.stopContactLocationShare !== "function" ||
+        typeof services.subscribeToContactLocations !== "function") {
+        throw new Error("VAII Maps requires the VAII Contact location-sharing services.");
+    }
+    contactSharing = services;
+}
 
 export function isDeveloperModeEnabled(storage = localStorage) {
     return storage.getItem(DEVELOPER_MODE_KEY) === "true";
@@ -52,6 +73,57 @@ export function saveMapsPreferences(preferences, storage = localStorage) {
 
 export function canPrintRoute(stepCount) {
     return Number.isInteger(stepCount) && stepCount >= 0 && stepCount <= MAX_PRINTABLE_ROUTE_STEPS;
+}
+
+export function getFavoritePlaces(storage = localStorage) {
+    let saved;
+    try {
+        saved = JSON.parse(storage.getItem(MAPS_FAVORITES_KEY) || "[]");
+    } catch {
+        return [];
+    }
+    if (!Array.isArray(saved)) return [];
+    return saved.filter(place =>
+        place &&
+        typeof place.label === "string" &&
+        place.label.trim().length > 0 &&
+        Number.isFinite(place.latitude) && place.latitude >= -90 && place.latitude <= 90 &&
+        Number.isFinite(place.longitude) && place.longitude >= -180 && place.longitude <= 180
+    ).slice(0, MAX_MAP_FAVORITES).map(place => ({
+        label: place.label.trim().slice(0, 120),
+        latitude: place.latitude,
+        longitude: place.longitude
+    }));
+}
+
+export function saveFavoritePlace(place, storage = localStorage) {
+    if (!place || typeof place.label !== "string" || !place.label.trim() ||
+        !Number.isFinite(place.latitude) || place.latitude < -90 || place.latitude > 90 ||
+        !Number.isFinite(place.longitude) || place.longitude < -180 || place.longitude > 180) {
+        throw new Error("Choose a valid destination before saving it.");
+    }
+    const saved = getFavoritePlaces(storage);
+    const existingIndex = saved.findIndex(item =>
+        item.latitude === place.latitude && item.longitude === place.longitude
+    );
+    const favorite = {
+        label: place.label.trim().slice(0, 120),
+        latitude: place.latitude,
+        longitude: place.longitude
+    };
+    if (existingIndex >= 0) saved.splice(existingIndex, 1);
+    saved.unshift(favorite);
+    saved.splice(MAX_MAP_FAVORITES);
+    storage.setItem(MAPS_FAVORITES_KEY, JSON.stringify(saved));
+    return favorite;
+}
+
+export function removeFavoritePlace(place, storage = localStorage) {
+    const saved = getFavoritePlaces(storage).filter(item =>
+        item.latitude !== place.latitude || item.longitude !== place.longitude
+    );
+    storage.setItem(MAPS_FAVORITES_KEY, JSON.stringify(saved));
+    return saved;
 }
 
 export function supportsScreenWakeLock(wakeLock = navigator.wakeLock) {
@@ -166,6 +238,7 @@ function createOverlay() {
             .vaii-maps-controls,.vaii-maps-actions { flex-wrap:wrap; }
             .vaii-maps-preferences { display:flex; flex-wrap:wrap; gap:12px; }
             .vaii-maps-preferences label { display:flex; align-items:center; gap:6px; }
+            .vaii-maps-preferences select { max-width:100%; border:1px solid #536a7c; border-radius:6px; padding:7px; background:#17232c; color:#fff; }
             .vaii-maps-search input { flex:1; min-width:90px; border:1px solid #536a7c; border-radius:6px; padding:9px; background:#17232c; color:#fff; }
             #vaii-maps-map { flex:0 0 auto; height:clamp(240px, 42vh, 480px); min-height:240px; border-radius:8px; background:#1b2933; }
             #vaii-maps-status { min-height:1.3em; color:#b9c9d6; }
@@ -209,14 +282,24 @@ function createOverlay() {
         </div>
         <div class="vaii-maps-search" id="vaii-maps-search">
             <input id="vaii-maps-destination" type="search" placeholder="Enter a destination" autocomplete="street-address">
+            <datalist id="vaii-maps-favorite-suggestions"></datalist>
             <button type="button" id="vaii-maps-route">Get directions</button>
+            <button type="button" id="vaii-maps-save-favorite" hidden>☆ Save place</button>
+        </div>
+        <div class="vaii-maps-preferences">
+            <label for="vaii-maps-share-contact">Share requests go through encrypted VAII Contact Chat. Contacts must accept before sharing.</label>
+            <select id="vaii-maps-share-contact" aria-label="Contact to request location from">
+                <option value="">Select a VAII contact</option>
+            </select>
+            <button type="button" id="vaii-maps-request-location">Request contact location</button>
+            <button type="button" id="vaii-maps-stop-sharing" hidden>Stop sharing my location</button>
         </div>
         <div id="vaii-maps-warning" hidden>
             Experimental voice guidance can be inaccurate, incomplete, or out of date. You are responsible for how you use it. Follow signs and local laws; never interact with the app while driving.
         </div>
         <div id="vaii-maps-status" role="status" aria-live="polite">Allow precise location when prompted to show your location dot.</div>
         <div id="vaii-maps-wake-lock-status" role="status" aria-live="polite"></div>
-        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles load from OpenStreetMap. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services.</small>
+        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles load from OpenStreetMap. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot appears only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
         <div id="vaii-maps-map" aria-label="OpenStreetMap"></div>
         <p id="vaii-maps-print-summary" hidden></p>
         <div class="vaii-maps-actions">
@@ -236,7 +319,12 @@ function createOverlay() {
         mode: overlay.querySelector("#vaii-maps-mode"),
         search: overlay.querySelector("#vaii-maps-search"),
         destination: overlay.querySelector("#vaii-maps-destination"),
+        favoriteSuggestions: overlay.querySelector("#vaii-maps-favorite-suggestions"),
+        saveFavorite: overlay.querySelector("#vaii-maps-save-favorite"),
         route: overlay.querySelector("#vaii-maps-route"),
+        shareContact: overlay.querySelector("#vaii-maps-share-contact"),
+        requestLocation: overlay.querySelector("#vaii-maps-request-location"),
+        stopSharing: overlay.querySelector("#vaii-maps-stop-sharing"),
         print: overlay.querySelector("#vaii-maps-print"),
         printSummary: overlay.querySelector("#vaii-maps-print-summary"),
         startNavigation: overlay.querySelector("#vaii-maps-start-navigation"),
@@ -250,6 +338,15 @@ function createOverlay() {
 
     mapElements.close.addEventListener("click", closeVAiiMaps);
     mapElements.locate.addEventListener("click", locateUser);
+    mapElements.saveFavorite.addEventListener("click", toggleFavorite);
+    mapElements.destination.setAttribute("list", "vaii-maps-favorite-suggestions");
+    mapElements.destination.addEventListener("input", handleDestinationInput);
+    mapElements.requestLocation.addEventListener("click", sendLocationShareRequest);
+    mapElements.stopSharing.addEventListener("click", stopSelectedContactSharing);
+    mapElements.shareContact.addEventListener("change", () => {
+        updateLocationSharingControls();
+    });
+    window.addEventListener("vaii-location-share-changed", updateLocationSharingControls);
     document.addEventListener("visibilitychange", handleMapsVisibilityChange);
     mapElements.mode.addEventListener("change", () => {
         saveMapsPreferences({
@@ -306,6 +403,199 @@ function createOverlay() {
         if (event.key === "Enter") requestDirections();
     });
     return overlay;
+}
+
+function refreshFavoriteSuggestions() {
+    favoritePlaces = getFavoritePlaces();
+    mapElements.favoriteSuggestions.replaceChildren();
+    favoritePlaces.forEach(place => {
+        const option = document.createElement("option");
+        option.value = place.label;
+        mapElements.favoriteSuggestions.append(option);
+    });
+}
+
+function updateFavoriteButton() {
+    if (!currentDestination) {
+        mapElements.saveFavorite.hidden = true;
+        return;
+    }
+    const isSaved = favoritePlaces.some(place =>
+        place.latitude === currentDestination.latitude && place.longitude === currentDestination.longitude
+    );
+    mapElements.saveFavorite.hidden = false;
+    mapElements.saveFavorite.textContent = isSaved ? "★ Remove favorite" : "☆ Save place";
+}
+
+function handleDestinationInput() {
+    const entered = mapElements.destination.value.trim();
+    const matchingFavorite = favoritePlaces.find(place => place.label === entered);
+    if (matchingFavorite) {
+        currentDestination = matchingFavorite;
+    } else if (currentDestination &&
+        entered !== currentDestination.label &&
+        entered !== currentDestination.input &&
+        entered !== `${currentDestination.latitude}, ${currentDestination.longitude}`) {
+        currentDestination = null;
+    }
+    updateFavoriteButton();
+}
+
+function toggleFavorite() {
+    if (!currentDestination) return;
+    const isSaved = favoritePlaces.some(place =>
+        place.latitude === currentDestination.latitude && place.longitude === currentDestination.longitude
+    );
+    try {
+        if (isSaved) {
+            favoritePlaces = removeFavoritePlace(currentDestination);
+        } else {
+            favoritePlaces = getFavoritePlaces();
+            favoritePlaces = [
+                saveFavoritePlace(currentDestination),
+                ...favoritePlaces.filter(place =>
+                    place.latitude !== currentDestination.latitude || place.longitude !== currentDestination.longitude
+                )
+            ];
+        }
+        refreshFavoriteSuggestions();
+        updateFavoriteButton();
+        setMapStatus(isSaved ? "Favorite removed." : "Place saved to your directions suggestions.");
+    } catch (error) {
+        setMapStatus(`Could not update favorite places: ${error.message}`, true);
+    }
+}
+
+function setSelectedDestination(place) {
+    currentDestination = place;
+    mapElements.destination.value = place.input || `${place.latitude}, ${place.longitude}`;
+    updateFavoriteButton();
+}
+
+function renderContactLocation({ contactId, contactName, location }) {
+    const existing = contactLocationMarkers.get(contactId);
+    const existingTimer = contactLocationTimers.get(contactId);
+    if (existingTimer) window.clearTimeout(existingTimer);
+    contactLocationTimers.delete(contactId);
+    if (!location) {
+        existing?.remove();
+        contactLocationMarkers.delete(contactId);
+        return;
+    }
+
+    if (existing) existing.remove();
+    const popup = document.createElement("span");
+    popup.textContent = `${contactName} · shared location`;
+    const marker = window.L.circleMarker([location.latitude, location.longitude], {
+        radius: 9,
+        color: "#fff",
+        weight: 2,
+        fillColor: "#f04444",
+        fillOpacity: 1
+    }).addTo(mapInstance).bindPopup(popup);
+    marker.on("click", () => {
+        setSelectedDestination({
+            label: `${contactName}'s location`,
+            latitude: location.latitude,
+            longitude: location.longitude,
+            input: `${location.latitude}, ${location.longitude}`
+        });
+        void requestDirections();
+    });
+    contactLocationMarkers.set(contactId, marker);
+    contactLocationTimers.set(contactId, window.setTimeout(() => {
+        marker.remove();
+        contactLocationMarkers.delete(contactId);
+        contactLocationTimers.delete(contactId);
+    }, Math.max(0, location.expiresAt - Date.now())));
+}
+
+async function loadContactLocations() {
+    const requestId = ++contactLocationsRequestId;
+    unsubscribeContactLocations?.();
+    unsubscribeContactLocations = null;
+    contactLocationMarkers.forEach(marker => marker.remove());
+    contactLocationMarkers.clear();
+    contactLocationTimers.forEach(timer => window.clearTimeout(timer));
+    contactLocationTimers.clear();
+    mapElements.shareContact.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select a VAII contact";
+    mapElements.shareContact.append(placeholder);
+
+    try {
+        if (!contactSharing) throw new Error("VAII Contact location sharing is not configured.");
+        const contacts = contactSharing.getSavedChatContacts();
+        contacts.forEach(contact => {
+            const option = document.createElement("option");
+            option.value = contact.id;
+            option.textContent = contact.name;
+            mapElements.shareContact.append(option);
+        });
+        updateLocationSharingControls();
+
+        const unsubscribe = await contactSharing.subscribeToContactLocations(
+            update => {
+                if (requestId !== contactLocationsRequestId || overlay.hidden || !mapInstance) return;
+                renderContactLocation(update);
+            },
+            error => {
+                if (requestId === contactLocationsRequestId && !overlay.hidden) {
+                    setMapStatus(`Could not load contact locations: ${error.message}`, true);
+                }
+            }
+        );
+        if (requestId !== contactLocationsRequestId || overlay.hidden) {
+            unsubscribe();
+        } else {
+            unsubscribeContactLocations = unsubscribe;
+        }
+    } catch (error) {
+        if (requestId === contactLocationsRequestId) {
+            setMapStatus(`Could not load VAII contacts: ${error.message}`, true);
+        }
+    }
+}
+
+function updateLocationSharingControls() {
+    const activeContactIds = new Set(contactSharing.getActiveContactLocationShares().map(share => share.contactId));
+    mapElements.stopSharing.hidden = !activeContactIds.has(mapElements.shareContact.value);
+    mapElements.requestLocation.hidden = activeContactIds.has(mapElements.shareContact.value);
+    mapElements.requestLocation.disabled = !mapElements.shareContact.value ||
+        activeContactIds.has(mapElements.shareContact.value);
+}
+
+async function stopSelectedContactSharing() {
+    const contactId = mapElements.shareContact.value;
+    if (!contactId) return;
+    mapElements.stopSharing.disabled = true;
+    try {
+        await contactSharing.stopContactLocationShare(contactId);
+        setMapStatus("Your live location is no longer shared with that contact.");
+    } catch (error) {
+        setMapStatus(`Could not revoke location sharing: ${error.message}`, true);
+    } finally {
+        mapElements.stopSharing.disabled = false;
+        updateLocationSharingControls();
+    }
+}
+
+async function sendLocationShareRequest() {
+    const contactId = mapElements.shareContact.value;
+    if (!contactId) {
+        setMapStatus("Select a VAII contact before requesting their location.", true);
+        return;
+    }
+    mapElements.requestLocation.disabled = true;
+    try {
+        const contactName = await contactSharing.requestContactLocationShare(contactId);
+        setMapStatus(`Encrypted request sent to ${contactName}. They must accept it in VAII Contact Chat before their location is shared.`);
+    } catch (error) {
+        setMapStatus(`Could not request contact location: ${error.message}`, true);
+    } finally {
+        updateLocationSharingControls();
+    }
 }
 
 async function requestScreenWakeLock() {
@@ -557,12 +847,24 @@ async function locateUser() {
 }
 
 async function geocodeDestination(query) {
+    if (currentDestination &&
+        (query === currentDestination.label ||
+            query === `${currentDestination.latitude}, ${currentDestination.longitude}`)) {
+        return currentDestination;
+    }
     const coordinates = query.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
     if (coordinates) {
+        const latitude = Number(coordinates[1]);
+        const longitude = Number(coordinates[2]);
+        if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+            throw new Error("Enter valid latitude and longitude coordinates.");
+        }
         return {
-            latitude: Number(coordinates[1]),
-            longitude: Number(coordinates[2]),
-            label: "Selected map location"
+            latitude,
+            longitude,
+            label: currentDestination?.latitude === latitude && currentDestination?.longitude === longitude
+                ? currentDestination.label
+                : "Selected map location"
         };
     }
     const url = new URL("https://nominatim.openstreetmap.org/search");
@@ -605,6 +907,8 @@ async function requestDirections() {
     setMapStatus("Finding the destination and calculating a route…");
     try {
         const destination = await geocodeDestination(query);
+        currentDestination = destination;
+        updateFavoriteButton();
         const mode = mapElements.mode.value;
         const url = buildDirectionsUrl(mode, currentLocation, destination);
         const response = await fetch(url);
@@ -615,8 +919,10 @@ async function requestDirections() {
         if (destinationMarker) destinationMarker.remove();
         if (activeRoute) activeRoute.remove();
         const leaflet = window.L;
+        const destinationPopup = document.createElement("span");
+        destinationPopup.textContent = destination.label;
         destinationMarker = leaflet.marker([destination.latitude, destination.longitude])
-            .addTo(mapInstance).bindPopup(destination.label);
+            .addTo(mapInstance).bindPopup(destinationPopup);
         activeRoute = leaflet.geoJSON({ type: "LineString", coordinates: route.coordinates }, {
             style: { color: "#21a5ff", weight: 6, opacity: 0.85 }
         }).addTo(mapInstance);
@@ -675,6 +981,13 @@ async function requestDirections() {
 
 export function closeVAiiMaps() {
     releaseScreenWakeLock();
+    contactLocationsRequestId++;
+    unsubscribeContactLocations?.();
+    unsubscribeContactLocations = null;
+    contactLocationMarkers.forEach(marker => marker.remove());
+    contactLocationMarkers.clear();
+    contactLocationTimers.forEach(timer => window.clearTimeout(timer));
+    contactLocationTimers.clear();
     stopLiveNavigation();
     if (overlay) overlay.hidden = true;
 }
@@ -686,6 +999,11 @@ export async function openVAiiMaps() {
     mapElements.locate.disabled = true;
     const preferences = getMapsPreferences();
     mapElements.destination.value = "";
+    currentDestination = null;
+    mapElements.saveFavorite.hidden = true;
+    refreshFavoriteSuggestions();
+    mapElements.shareContact.value = "";
+    mapElements.requestLocation.disabled = true;
     mapElements.mode.value = preferences.mode;
     mapElements.autoPrint.checked = preferences.autoPrint;
     mapElements.navToggle.checked = preferences.liveVoice && isDeveloperModeEnabled();
@@ -728,12 +1046,17 @@ export async function openVAiiMaps() {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             }).addTo(mapInstance);
             mapInstance.on("click", event => {
-                if (!mapElements.navToggle.checked || !isDeveloperModeEnabled()) return;
-                mapElements.destination.value = `${event.latlng.lat.toFixed(5)}, ${event.latlng.lng.toFixed(5)}`;
-                setMapStatus("Map point selected as the destination. Get directions to calculate a route.");
+                setSelectedDestination({
+                    label: "Selected map location",
+                    latitude: event.latlng.lat,
+                    longitude: event.latlng.lng,
+                    input: `${event.latlng.lat.toFixed(5)}, ${event.latlng.lng.toFixed(5)}`
+                });
+                setMapStatus("Map point selected as the destination. Save it as a favorite or get directions.");
             });
         }
         setTimeout(() => mapInstance?.invalidateSize(), 0);
+        void loadContactLocations();
 
         const result = await locationPromise;
         if (overlay.hidden) return;

@@ -430,6 +430,31 @@ test("chat image messages are encrypted and parsed without changing legacy text 
     assert.deepEqual(parseChatMessageContent("hello"), { type: "text", text: "hello" });
 });
 
+test("location-sharing requests are encrypted chat cards and reject malformed control messages", async () => {
+    const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
+    const encryptedRequest = await encryptChatMessage(
+        'VAII_LOCATION_SHARE_REQUEST_V1:{"version":1}',
+        key
+    );
+    const decryptedRequest = await decryptChatMessage(
+        encryptedRequest.ciphertext,
+        encryptedRequest.iv,
+        key
+    );
+    assert.deepEqual(
+        parseChatMessageContent(decryptedRequest),
+        { type: "locationShareRequest" }
+    );
+    assert.throws(
+        () => parseChatMessageContent('VAII_LOCATION_SHARE_REQUEST_V1:{"version":2}'),
+        /Invalid location-sharing request/
+    );
+    assert.throws(
+        () => parseChatMessageContent("VAII_LOCATION_SHARE_REQUEST_V1:{"),
+        /Invalid location-sharing request/
+    );
+});
+
 test("chat image messages reject unsupported types and oversized files", async () => {
     const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
     await assert.rejects(

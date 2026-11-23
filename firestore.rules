@@ -40,6 +40,66 @@ service cloud.firestore {
 
         allow update, delete: if false;
       }
+
+      match /locationShares/{ownerUid} {
+        function roomParticipants() {
+          return get(/databases/$(database)/documents/vaii_rooms/$(roomId)).data.participants;
+        }
+
+        function roomIsActive() {
+          return !get(/databases/$(database)/documents/vaii_rooms/$(roomId)).data.keys().hasAny(['endedAt']);
+        }
+
+        function validShare() {
+          return request.resource.data.keys().hasOnly([
+              'ownerUid', 'sharedWithUid', 'latitude', 'longitude',
+              'accuracy', 'expiresAt', 'updatedAt'
+            ])
+            && request.resource.data.ownerUid == ownerUid
+            && request.resource.data.sharedWithUid is string
+            && request.resource.data.sharedWithUid != ownerUid
+            && ownerUid in roomParticipants()
+            && request.resource.data.sharedWithUid in roomParticipants()
+            && request.resource.data.latitude is number
+            && request.resource.data.latitude >= -90
+            && request.resource.data.latitude <= 90
+            && request.resource.data.longitude is number
+            && request.resource.data.longitude >= -180
+            && request.resource.data.longitude <= 180
+            && request.resource.data.accuracy is number
+            && request.resource.data.accuracy >= 0
+            && request.resource.data.expiresAt is timestamp
+            && request.resource.data.expiresAt > request.time
+            && request.resource.data.expiresAt <= request.time + duration.value(15, 'm')
+            && request.resource.data.updatedAt == request.time;
+        }
+
+        allow read: if request.auth != null
+          && roomIsActive()
+          && request.auth.uid in roomParticipants()
+          && (resource == null
+            || (resource.data.ownerUid == ownerUid
+              && resource.data.sharedWithUid == request.auth.uid
+              && resource.data.expiresAt > request.time));
+
+        allow create: if request.auth != null
+          && request.auth.uid == ownerUid
+          && roomIsActive()
+          && validShare();
+
+        allow update: if request.auth != null
+          && request.auth.uid == ownerUid
+          && roomIsActive()
+          && validShare()
+          && resource.data.expiresAt > request.time
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.sharedWithUid == resource.data.sharedWithUid
+          && request.resource.data.expiresAt == resource.data.expiresAt;
+
+        allow delete: if request.auth != null
+          && request.auth.uid == ownerUid
+          && ownerUid in roomParticipants();
+      }
     }
 
     match /vaii_schools/{teacherId} {

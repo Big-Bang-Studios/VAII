@@ -8,6 +8,8 @@ const MAX_CHAT_IMAGE_BYTES = 500 * 1024;
 const CHAT_IMAGE_TARGET_BYTES = 500_000 - 1024;
 const MAX_CHAT_PAYLOAD_BYTES = Math.ceil(MAX_CHAT_IMAGE_BYTES / 3) * 4 + 8192;
 const CHAT_IMAGE_PREFIX = "VAII_CHAT_IMAGE_V1:";
+const LOCATION_SHARE_REQUEST_PREFIX = "VAII_LOCATION_SHARE_REQUEST_V1:";
+const LOCATION_SHARE_DURATION_MS = 15 * 60 * 1000;
 const CHAT_IMAGE_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 
 let firebaseModulesPromise = null;
@@ -25,6 +27,7 @@ let elements = null;
 let activeContact = null;
 let selectedImageFile = null;
 let activeRoomKey = null;
+const activeLocationShares = new Map();
 let activeRoomKeyContactId = null;
 let activeRoomId = null;
 let messageSnapshotSequence = 0;
@@ -376,6 +379,16 @@ export async function decryptChatMessage(ciphertext, iv, key) {
 }
 
 export function parseChatMessageContent(content) {
+    if (typeof content === "string" && content.startsWith(LOCATION_SHARE_REQUEST_PREFIX)) {
+        let request;
+        try {
+            request = JSON.parse(content.slice(LOCATION_SHARE_REQUEST_PREFIX.length));
+        } catch {
+            throw new Error("Invalid location-sharing request.");
+        }
+        if (!request || request.version !== 1) throw new Error("Invalid location-sharing request.");
+        return { type: "locationShareRequest" };
+    }
     if (typeof content !== "string" || !content.startsWith(CHAT_IMAGE_PREFIX)) {
         return { type: "text", text: typeof content === "string" ? content : "" };
     }
@@ -494,6 +507,11 @@ export function configureContactChat({ app, auth, onAuthStateChanged, signInAnon
 export function handleContactChatAuthState(user) {
     const nextUid = user?.uid || null;
     if (observedAuthUid !== undefined && observedAuthUid !== null && observedAuthUid !== nextUid) {
+        [...activeLocationShares.keys()].forEach(contactId => {
+            stopContactLocationShare(contactId).catch(error => {
+                console.error("Could not clear location sharing after the account changed:", error);
+            });
+        });
         unsubscribeRoomDiscovery?.();
         unsubscribeRoomDiscovery = null;
         discoveredRoomsUid = null;
@@ -567,6 +585,7 @@ async function getFirebaseModules() {
                 doc: firestoreModule.doc,
                 getDoc: firestoreModule.getDoc,
                 setDoc: firestoreModule.setDoc,
+                deleteDoc: firestoreModule.deleteDoc,
                 collection: firestoreModule.collection,
                 where: firestoreModule.where,
                 addDoc: firestoreModule.addDoc,
@@ -583,6 +602,246 @@ async function getFirebaseModules() {
         });
     }
     return firebaseModulesPromise;
+}
+
+function getSavedContact(contactId) {
+    return readContacts().find(contact => contact.id === contactId) || null;
+}
+
+async function getContactRoomContext(contactId) {
+    const user = await getAuthenticatedUser();
+    if (!isValidUserId(contactId) || contactId === user.uid) {
+        throw new Error("Choose a valid contact to share your location with.");
+    }
+    const contact = getSavedContact(contactId);
+    if (!contact) throw new Error("This contact is not in your saved contacts.");
+    const inviteKey = getContactInviteKey(contact.id);
+    if (!inviteKey) throw new Error("This contact does not have a secure chat invite key.");
+
+    const key = await deriveChatRoomKey(inviteKey.secret, user.uid, contact.id);
+    const firebase = await getFirebaseModules();
+    const { roomId } = await ensureChatRoom(firebase, user.uid, contact.id, {
+        [user.uid]: getDisplayName(),
+        [contact.id]: contact.name
+    }, inviteKey.inviteId);
+    return { user, contact, key, firebase, roomId };
+}
+
+export function getSavedChatContacts() {
+    return readContacts().map(contact => ({
+        id: contact.id,
+        name: getContactDisplayName(contact)
+    }));
+}
+
+export async function requestContactLocationShare(contactId) {
+    const { user, contact, key, firebase, roomId } = await getContactRoomContext(contactId);
+    const encrypted = await encryptChatPayload(
+        LOCATION_SHARE_REQUEST_PREFIX + JSON.stringify({ version: 1 }),
+        key
+    );
+    const message = createChatMessage(
+        user.uid,
+        getDisplayName(),
+        encrypted.ciphertext,
+        encrypted.iv,
+        firebase.serverTimestamp()
+    );
+    await firebase.addDoc(
+        firebase.collection(firebase.db, "vaii_rooms", roomId, "messages"),
+        message
+    );
+    return contact.name;
+}
+
+export async function subscribeToContactLocations(onLocation, onError = console.error) {
+    if (typeof onLocation !== "function") throw new Error("A location update callback is required.");
+    const user = await getAuthenticatedUser();
+    const firebase = await getFirebaseModules();
+    const contacts = readContacts();
+    const unsubscribers = [];
+    for (const contact of contacts) {
+        const inviteKey = getContactInviteKey(contact.id);
+        if (!inviteKey || contact.id === user.uid) continue;
+        let roomId;
+        try {
+            ({ roomId } = await ensureChatRoom(firebase, user.uid, contact.id, {
+                [user.uid]: getDisplayName(),
+                [contact.id]: contact.name
+            }, inviteKey.inviteId));
+        } catch (error) {
+            onError(new Error(`Could not check location sharing with ${getContactDisplayName(contact)}: ${error.message}`));
+            continue;
+        }
+        const shareRef = firebase.doc(firebase.db, "vaii_rooms", roomId, "locationShares", contact.id);
+        const unsubscribe = firebase.onSnapshot(shareRef, snapshot => {
+            if (!snapshot.exists()) {
+                onLocation({ contactId: contact.id, contactName: getContactDisplayName(contact), location: null });
+                return;
+            }
+            const share = snapshot.data();
+            const expiresAt = share.expiresAt?.toDate?.().getTime();
+            const validLocation = share.ownerUid === contact.id &&
+                share.sharedWithUid === user.uid &&
+                Number.isFinite(share.latitude) && share.latitude >= -90 && share.latitude <= 90 &&
+                Number.isFinite(share.longitude) && share.longitude >= -180 && share.longitude <= 180 &&
+                Number.isFinite(expiresAt) && expiresAt > Date.now();
+            onLocation({
+                contactId: contact.id,
+                contactName: getContactDisplayName(contact),
+                location: validLocation ? {
+                    latitude: share.latitude,
+                    longitude: share.longitude,
+                    accuracy: Number.isFinite(share.accuracy) ? share.accuracy : null,
+                    expiresAt
+                } : null
+            });
+        }, onError);
+        unsubscribers.push(unsubscribe);
+    }
+    return () => unsubscribers.forEach(unsubscribe => unsubscribe());
+}
+
+async function updateSharedLocation(session, position) {
+    if (session.stopped) return;
+    const { latitude, longitude, accuracy } = position.coords;
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+        throw new Error("The browser returned invalid location coordinates.");
+    }
+    const shareRef = session.firebase.doc(
+        session.firebase.db,
+        "vaii_rooms",
+        session.roomId,
+        "locationShares",
+        session.user.uid
+    );
+    await session.firebase.setDoc(shareRef, {
+        ownerUid: session.user.uid,
+        sharedWithUid: session.contact.id,
+        latitude,
+        longitude,
+        accuracy: Number.isFinite(accuracy) ? accuracy : 0,
+        expiresAt: new Date(session.expiresAt),
+        updatedAt: session.firebase.serverTimestamp()
+    });
+}
+
+export async function startContactLocationShare(contactId) {
+    if (!navigator.geolocation?.watchPosition) {
+        throw new Error("This browser does not support live location sharing.");
+    }
+    const { user, contact, firebase, roomId } = await getContactRoomContext(contactId);
+    await stopContactLocationShare(contactId);
+    await firebase.deleteDoc(firebase.doc(
+        firebase.db,
+        "vaii_rooms",
+        roomId,
+        "locationShares",
+        user.uid
+    ));
+    const session = {
+        user,
+        contact,
+        firebase,
+        roomId,
+        expiresAt: Date.now() + LOCATION_SHARE_DURATION_MS,
+        stopped: false,
+        watchId: null,
+        expiryTimer: null,
+        writeQueue: Promise.resolve()
+    };
+    activeLocationShares.set(contactId, session);
+
+    session.expiryTimer = window.setTimeout(() => {
+        stopContactLocationShare(contactId).catch(error => {
+            console.error("Could not expire contact location sharing:", error);
+        });
+    }, LOCATION_SHARE_DURATION_MS);
+    try {
+        session.watchId = navigator.geolocation.watchPosition(
+            position => {
+                session.writeQueue = session.writeQueue
+                    .then(() => updateSharedLocation(session, position))
+                    .catch(error => {
+                        setStatus(`Could not share your live location: ${error.message}`, true);
+                        window.setTimeout(() => {
+                            stopContactLocationShare(contactId).catch(stopError => {
+                                console.error("Could not stop sharing after a location update failed:", stopError);
+                            });
+                        }, 0);
+                    });
+                setStatus(`Sharing your location with ${getContactDisplayName(contact)} for up to 15 minutes.`);
+                updateLocationShareButton();
+            },
+            error => {
+                const message = error.code === 1
+                    ? "Location permission was denied. Your location was not shared."
+                    : "Live location stopped because the browser could not determine your position.";
+                setStatus(message, true);
+                stopContactLocationShare(contactId).catch(stopError => {
+                    console.error("Could not stop contact location sharing:", stopError);
+                });
+            },
+            { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+        );
+    } catch (error) {
+        activeLocationShares.delete(contactId);
+        window.clearTimeout(session.expiryTimer);
+        session.stopped = true;
+        throw new Error(`Could not start live location: ${error.message}`);
+    }
+    setStatus(`Waiting for precise location to share with ${getContactDisplayName(contact)}…`);
+    updateLocationShareButton();
+    window.dispatchEvent(new CustomEvent("vaii-location-share-changed"));
+}
+
+export function getActiveContactLocationShares() {
+    return [...activeLocationShares.values()].map(session => ({
+        contactId: session.contact.id,
+        contactName: getContactDisplayName(session.contact)
+    }));
+}
+
+export async function stopContactLocationShare(contactId) {
+    const session = activeLocationShares.get(contactId);
+    if (!session) return;
+    session.stopped = true;
+    activeLocationShares.delete(contactId);
+    if (session.expiryTimer !== null) window.clearTimeout(session.expiryTimer);
+    if (session.watchId !== null) navigator.geolocation?.clearWatch(session.watchId);
+    await session.writeQueue.catch(error => {
+        console.error("A pending location update failed before sharing stopped:", error);
+    });
+    try {
+        await session.firebase.deleteDoc(session.firebase.doc(
+            session.firebase.db,
+            "vaii_rooms",
+            session.roomId,
+            "locationShares",
+            session.user.uid
+        ));
+    } catch (error) {
+        setStatus(`Location sharing stopped on this device, but its last shared point could not be cleared: ${error.message}`, true);
+        throw error;
+    } finally {
+        updateLocationShareButton();
+        window.dispatchEvent(new CustomEvent("vaii-location-share-changed"));
+    }
+}
+
+function updateLocationShareButton() {
+    if (!elements?.stopLocationShare) return;
+    const isSharing = activeLocationShares.has(activeContact?.id);
+    elements.stopLocationShare.hidden = !isSharing;
+    elements.stopLocationShare.disabled = !isSharing;
+    elements.messages.querySelectorAll("[data-location-share-contact]").forEach(button => {
+        const sharing = activeLocationShares.has(button.dataset.locationShareContact);
+        button.textContent = sharing
+            ? "Sharing location (15-minute limit)"
+            : "Share my location for 15 minutes";
+        button.disabled = sharing;
+    });
 }
 
 async function startRoomDiscovery(user) {
@@ -723,12 +982,42 @@ function renderMessages(messages) {
                 const text = document.createElement("p");
                 text.textContent = content.text;
                 item.append(text);
+            } else if (content.type === "locationShareRequest") {
+                const request = document.createElement("p");
+                request.textContent = message.senderId === userId
+                    ? "VAII Maps location-sharing request sent. Your contact must explicitly accept before any location is shared."
+                    : `${message.senderName || "Your contact"} is requesting to see your live location in VAII Maps. Sharing is optional, visible only to this contact, and automatically expires after 15 minutes.`;
+                item.append(request);
+                if (message.senderId !== userId) {
+                    const shareButton = document.createElement("button");
+                    shareButton.type = "button";
+                    shareButton.className = "vaii-chat-button";
+                    shareButton.dataset.locationShareContact = message.senderId;
+                    shareButton.textContent = activeLocationShares.has(message.senderId)
+                        ? "Sharing location (15-minute limit)"
+                        : "Share my location for 15 minutes";
+                    shareButton.disabled = activeLocationShares.has(message.senderId);
+                    shareButton.addEventListener("click", async () => {
+                        if (!window.confirm(
+                            `Share your precise live location with ${message.senderName || "this contact"} for up to 15 minutes? It will be temporarily stored in VAII Firebase and visible only to this contact until you stop sharing or it expires.`
+                        )) return;
+                        shareButton.disabled = true;
+                        try {
+                            await startContactLocationShare(message.senderId);
+                        } catch (error) {
+                            shareButton.disabled = false;
+                            setStatus(`Could not start location sharing: ${error.message}`, true);
+                        }
+                    });
+                    item.append(shareButton);
+                }
             }
             elements.messages.append(item);
         });
     }
 
     elements.messages.scrollTop = elements.messages.scrollHeight;
+    updateLocationShareButton();
 }
 
 function clearSelectedImage() {
@@ -750,6 +1039,7 @@ function closeContactChat() {
     messageSnapshotSequence++;
     clearSelectedImage();
     elements.encryptionNotice.hidden = true;
+    elements.stopLocationShare.hidden = true;
     overlay.hidden = true;
 
     if (returnFocusToTerminal) {
@@ -915,6 +1205,7 @@ async function selectContact(contact) {
     elements.imageButton.disabled = true;
     elements.send.disabled = true;
     renderContacts();
+    updateLocationShareButton();
     setStatus("Establishing encrypted connection…");
 
     try {
@@ -1241,6 +1532,7 @@ function createChatOverlay() {
                     <strong id="vaii-chat-contact-name">Select a contact</strong>
                     <span id="vaii-chat-contact-id"></span>
                 </div>
+                <button class="vaii-chat-button" id="vaii-chat-stop-location-share" type="button" hidden>Stop sharing location</button>
                 <button class="vaii-chat-button vaii-chat-end-room" id="vaii-chat-end-room" type="button" disabled>End Room</button>
                 <button class="vaii-chat-button vaii-chat-close" id="vaii-chat-close" type="button" aria-label="Close chat">✕</button>
             </header>
@@ -1282,6 +1574,7 @@ function createChatOverlay() {
         composer: overlay.querySelector("#vaii-chat-message-input"),
         send: overlay.querySelector("#vaii-chat-send"),
         endRoom: overlay.querySelector("#vaii-chat-end-room"),
+        stopLocationShare: overlay.querySelector("#vaii-chat-stop-location-share"),
         close: overlay.querySelector("#vaii-chat-close")
     };
 
@@ -1393,6 +1686,17 @@ function createChatOverlay() {
         }
     });
     elements.endRoom.addEventListener("click", endActiveChatRoom);
+    elements.stopLocationShare.addEventListener("click", async () => {
+        const contactId = activeContact?.id;
+        if (!contactId) return;
+        elements.stopLocationShare.disabled = true;
+        try {
+            await stopContactLocationShare(contactId);
+            setStatus("Live location sharing stopped.");
+        } catch (error) {
+            setStatus(`Could not fully stop location sharing: ${error.message}`, true);
+        }
+    });
     elements.composer.addEventListener("keydown", event => {
         if (event.key === "Enter") {
             event.preventDefault();

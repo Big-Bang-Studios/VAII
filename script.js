@@ -14,12 +14,29 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 
 import { launchTerminalSandbox } from "./terminal.js";
-import { configureContactChat, handleContactChatAuthState, initializeContactChat, openContactChat } from "./chat.js";
+import {
+    configureContactChat,
+    getActiveContactLocationShares,
+    getSavedChatContacts,
+    handleContactChatAuthState,
+    initializeContactChat,
+    openContactChat,
+    requestContactLocationShare,
+    stopContactLocationShare,
+    subscribeToContactLocations
+} from "./chat.js";
 import { configureVAiiSchool, getAssessmentState, handleSchoolAuthState, openVAiiSchool } from "./school.js";
-import { openVAiiMaps } from "./maps.js";
+import { configureMapsContactSharing, openVAiiMaps } from "./maps.js";
 import { autocorrectNativeCommandQuery, getNativeCommandSuggestions, getNativeCommandSyntaxIssue, normalizeNativeCommand } from "./nativeCommands.js";
 
 const handleSpaceQuery = typeof handleAstronautQuery !== "undefined" ? handleAstronautQuery : function() {};
+configureMapsContactSharing({
+    getActiveContactLocationShares,
+    getSavedChatContacts,
+    requestContactLocationShare,
+    stopContactLocationShare,
+    subscribeToContactLocations
+});
 
 // ==================== v10.5 SUITE ====================
 

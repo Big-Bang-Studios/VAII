@@ -7,10 +7,13 @@ const mapsSource = await readFile(fileURLToPath(new URL("../maps.js", import.met
 const {
     buildDirectionsUrl,
     canPrintRoute,
+    getFavoritePlaces,
     getMapsPreferences,
     getPreciseLocation,
     isDeveloperModeEnabled,
     parseDirectionsResponse,
+    removeFavoritePlace,
+    saveFavoritePlace,
     saveMapsPreferences,
     supportsScreenWakeLock
 } =
@@ -64,6 +67,23 @@ test("maps mode, automatic voice navigation, and auto-print preferences persist 
         liveVoice: false,
         autoPrint: true
     });
+});
+
+test("favorite places validate, persist as direction suggestions, and can be removed", () => {
+    const storage = {
+        value: null,
+        getItem() { return this.value; },
+        setItem(_key, value) { this.value = value; }
+    };
+    const home = { label: "Home", latitude: 40.7, longitude: -74 };
+
+    assert.deepEqual(getFavoritePlaces(storage), []);
+    assert.deepEqual(saveFavoritePlace(home, storage), home);
+    assert.deepEqual(getFavoritePlaces(storage), [home]);
+    saveFavoritePlace({ ...home, label: "Home address" }, storage);
+    assert.deepEqual(getFavoritePlaces(storage), [{ ...home, label: "Home address" }]);
+    assert.deepEqual(removeFavoritePlace(home, storage), []);
+    assert.throws(() => saveFavoritePlace({ label: "Nowhere", latitude: 100, longitude: 0 }, storage), /valid destination/);
 });
 
 test("printable directions are limited to ten steps", () => {
