@@ -23,6 +23,7 @@ const {
     mergeDiscoveredRoomContacts,
     mergeMessageDisplayName,
     normalizeChatUserId,
+    optimizeChatImage,
     parseChatMessageContent
 } = chatModule;
 globalThis.window = { crypto: webcrypto };
@@ -439,4 +440,46 @@ test("chat image messages reject unsupported types and oversized files", async (
         encryptChatImage({ type: "image/png", size: 512 * 1024 + 1, arrayBuffer: async () => new ArrayBuffer(1) }, "", key),
         /500 KB/
     );
+});
+
+test("large chat images are converted to the highest WebP quality that fits below the upload cap", async () => {
+    const originalDocument = globalThis.document;
+    const originalCreateImageBitmap = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = async () => ({
+        width: 2000,
+        height: 1500,
+        close() {}
+    });
+    globalThis.document = {
+        createElement() {
+            const canvas = {
+                width: 0,
+                height: 0,
+                getContext: () => ({ drawImage() {} }),
+                toBlob(callback, _type, quality) {
+                    const byteCount = Math.ceil(canvas.width * canvas.height * quality * 0.5);
+                    callback(new Blob([new Uint8Array(byteCount)], { type: "image/webp" }));
+                }
+            };
+            return canvas;
+        }
+    };
+
+    try {
+        const smallImage = new Blob([new Uint8Array(100)], { type: "image/png" });
+        assert.strictEqual(await optimizeChatImage(smallImage), smallImage);
+
+        const source = new Blob([new Uint8Array(2_000_000)], { type: "image/jpeg" });
+        Object.defineProperty(source, "name", { value: "photo.jpg" });
+        const resized = await optimizeChatImage(source);
+
+        assert.ok(resized.size < 500_000);
+        assert.equal(resized.type, "image/webp");
+        assert.equal(resized.name, "photo.webp");
+    } finally {
+        if (originalDocument === undefined) delete globalThis.document;
+        else globalThis.document = originalDocument;
+        if (originalCreateImageBitmap === undefined) delete globalThis.createImageBitmap;
+        else globalThis.createImageBitmap = originalCreateImageBitmap;
+    }
 });

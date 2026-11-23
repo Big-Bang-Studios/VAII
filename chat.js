@@ -5,6 +5,7 @@ const CHAT_KEYS_KEY = "vaii_chat_e2ee_keys_v1";
 const PENDING_INVITES_KEY = "vaii_chat_e2ee_invites_v1";
 const FIRESTORE_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-firestore.js`;
 const MAX_CHAT_IMAGE_BYTES = 500 * 1024;
+const CHAT_IMAGE_TARGET_BYTES = 500_000 - 1024;
 const MAX_CHAT_PAYLOAD_BYTES = Math.ceil(MAX_CHAT_IMAGE_BYTES / 3) * 4 + 8192;
 const CHAT_IMAGE_PREFIX = "VAII_CHAT_IMAGE_V1:";
 const CHAT_IMAGE_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -22,6 +23,7 @@ let observedAuthUid;
 let overlay = null;
 let elements = null;
 let activeContact = null;
+let selectedImageFile = null;
 let activeRoomKey = null;
 let activeRoomKeyContactId = null;
 let activeRoomId = null;
@@ -254,6 +256,87 @@ async function encryptChatPayload(plaintext, key) {
         ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
         iv: bytesToBase64(iv)
     };
+}
+
+function canvasToBlob(canvas, quality) {
+    return new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+            if (blob?.type === "image/webp") {
+                resolve(blob);
+            } else if (blob) {
+                reject(new Error("This browser cannot encode WebP images."));
+            } else {
+                reject(new Error("The browser could not encode this image."));
+            }
+        }, "image/webp", quality);
+    });
+}
+
+export async function optimizeChatImage(file) {
+    if (!file || !CHAT_IMAGE_TYPES.has(file.type) || file.size < 1) {
+        throw new Error("Choose a JPEG, PNG, GIF, or WebP image.");
+    }
+    if (file.size <= CHAT_IMAGE_TARGET_BYTES) return file;
+    if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
+        throw new Error("This browser cannot resize large chat images.");
+    }
+
+    const bitmap = await createImageBitmap(file);
+    try {
+        const canvas = document.createElement("canvas");
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("The browser could not prepare this image for resizing.");
+
+        let width = bitmap.width;
+        let height = bitmap.height;
+        const maxQuality = 1;
+        const minQuality = 0.4;
+
+        for (let attempt = 0; attempt < 20; attempt++) {
+            canvas.width = width;
+            canvas.height = height;
+            context.drawImage(bitmap, 0, 0, width, height);
+
+            const highestQualityBlob = await canvasToBlob(canvas, maxQuality);
+            if (highestQualityBlob.size <= CHAT_IMAGE_TARGET_BYTES) {
+                return new File([highestQualityBlob], `${file.name.replace(/\.[^.]+$/, "") || "image"}.webp`, {
+                    type: "image/webp",
+                    lastModified: file.lastModified
+                });
+            }
+
+            let low = minQuality;
+            let high = maxQuality;
+            let bestBlob = null;
+            for (let qualityAttempt = 0; qualityAttempt < 10; qualityAttempt++) {
+                const quality = (low + high) / 2;
+                const blob = await canvasToBlob(canvas, quality);
+                if (blob.size <= CHAT_IMAGE_TARGET_BYTES) {
+                    bestBlob = blob;
+                    low = quality;
+                } else {
+                    high = quality;
+                }
+            }
+            if (bestBlob) {
+                return new File([bestBlob], `${file.name.replace(/\.[^.]+$/, "") || "image"}.webp`, {
+                    type: "image/webp",
+                    lastModified: file.lastModified
+                });
+            }
+
+            const scale = Math.sqrt(CHAT_IMAGE_TARGET_BYTES / highestQualityBlob.size) * 0.9;
+            const nextWidth = Math.max(1, Math.floor(width * scale));
+            const nextHeight = Math.max(1, Math.floor(height * scale));
+            if (nextWidth === width && nextHeight === height) break;
+            width = nextWidth;
+            height = nextHeight;
+        }
+    } finally {
+        bitmap.close();
+    }
+
+    throw new Error("This image could not be resized below 500 KB. Try a smaller image.");
 }
 
 export async function encryptChatImage(file, caption, key) {
@@ -649,6 +732,7 @@ function renderMessages(messages) {
 }
 
 function clearSelectedImage() {
+    selectedImageFile = null;
     elements.imageInput.value = "";
     elements.imageName.textContent = "";
     elements.imageName.hidden = true;
@@ -957,7 +1041,7 @@ function addContact(userId, name = "") {
 
 async function sendMessage() {
     const text = elements.composer.value.trim();
-    const image = elements.imageInput.files?.[0] || null;
+    const image = selectedImageFile;
     if (!text && !image) return;
     if (!image && ["exit", "/exit", "quit", "/quit"].includes(text.toLowerCase())) {
         closeContactChat();
@@ -1264,23 +1348,49 @@ function createChatOverlay() {
     });
     elements.send.addEventListener("click", sendMessage);
     elements.imageButton.addEventListener("click", () => elements.imageInput.click());
-    elements.imageInput.addEventListener("change", () => {
+    elements.imageInput.addEventListener("change", async () => {
         const file = elements.imageInput.files?.[0];
         if (!file) {
+            selectedImageFile = null;
             elements.imageName.hidden = true;
             elements.imageName.textContent = "";
             return;
         }
-        if (!CHAT_IMAGE_TYPES.has(file.type) || file.size < 1 || file.size > MAX_CHAT_IMAGE_BYTES) {
+        if (!CHAT_IMAGE_TYPES.has(file.type) || file.size < 1) {
+            selectedImageFile = null;
             elements.imageInput.value = "";
             elements.imageName.hidden = true;
             elements.imageName.textContent = "";
-            setStatus("Choose a JPEG, PNG, GIF, or WebP image that is 500 KB or smaller.", true);
+            setStatus("Choose a JPEG, PNG, GIF, or WebP image.", true);
             return;
         }
-        elements.imageName.textContent = file.name;
-        elements.imageName.hidden = false;
-        setStatus("Image attached. Add a caption or send it now.");
+        selectedImageFile = null;
+        elements.imageName.hidden = true;
+        const sendWasDisabled = elements.send.disabled;
+        elements.send.disabled = true;
+        elements.imageInput.disabled = true;
+        elements.imageButton.disabled = true;
+        setStatus(file.size > CHAT_IMAGE_TARGET_BYTES ? "Resizing image to fit the 500 KB chat limit…" : "Preparing image…");
+        try {
+            selectedImageFile = await optimizeChatImage(file);
+            if (selectedImageFile !== file) {
+                elements.imageName.textContent = selectedImageFile.name;
+                elements.imageName.hidden = false;
+                const gifNote = file.type === "image/gif" ? " Animated GIFs are converted to a still WebP image." : "";
+                setStatus(`Image optimized to ${Math.round(selectedImageFile.size / 1024)} KB.${gifNote} Add a caption or send it now.`);
+            } else {
+                elements.imageName.textContent = file.name;
+                elements.imageName.hidden = false;
+                setStatus("Image attached. Add a caption or send it now.");
+            }
+        } catch (error) {
+            elements.imageInput.value = "";
+            setStatus(`Could not prepare image: ${error.message}`, true);
+        } finally {
+            elements.send.disabled = sendWasDisabled;
+            elements.imageInput.disabled = !activeContact;
+            elements.imageButton.disabled = !activeContact;
+        }
     });
     elements.endRoom.addEventListener("click", endActiveChatRoom);
     elements.composer.addEventListener("keydown", event => {

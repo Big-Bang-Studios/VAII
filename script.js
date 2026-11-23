@@ -16,6 +16,7 @@ import {
 import { launchTerminalSandbox } from "./terminal.js";
 import { configureContactChat, handleContactChatAuthState, initializeContactChat, openContactChat } from "./chat.js";
 import { configureVAiiSchool, getAssessmentState, handleSchoolAuthState, openVAiiSchool } from "./school.js";
+import { openVAiiMaps } from "./maps.js";
 import { autocorrectNativeCommandQuery, getNativeCommandSuggestions, getNativeCommandSyntaxIssue, normalizeNativeCommand } from "./nativeCommands.js";
 
 const handleSpaceQuery = typeof handleAstronautQuery !== "undefined" ? handleAstronautQuery : function() {};
@@ -1901,6 +1902,7 @@ const prefsInstructionsInput = document.getElementById('prefs-instructions-input
 const prefsApiKeyInput = document.getElementById('prefs-api-key-input');
 const prefsThemeSelect = document.getElementById('prefs-theme-select');
 const prefsAutocorrectToggle = document.getElementById('prefs-autocorrect-toggle');
+const prefsDeveloperModeToggle = document.getElementById('prefs-developer-mode-toggle');
 const apiKeyNote = document.getElementById('api-key-note');
 const prefsSaveBtn = document.getElementById('prefs-save-btn');
 const geminiModelSelect = document.getElementById('gemini-model-select');
@@ -5658,6 +5660,7 @@ prefsToggleBtn?.addEventListener('click', (e) => {
         if (prefsApiKeyInput) prefsApiKeyInput.value = localStorage.getItem('vaii_custom_api_key') || '';
         if (prefsThemeSelect) prefsThemeSelect.value = localStorage.getItem("vaii_theme") === "light" ? "light" : "dark";
         if (prefsAutocorrectToggle) prefsAutocorrectToggle.checked = localStorage.getItem("vaii_autocorrect") === "true";
+        if (prefsDeveloperModeToggle) prefsDeveloperModeToggle.checked = localStorage.getItem("vaii_developer_mode") === "true";
         updateApiKeyNoteVisibility();
     }
 });
@@ -5693,6 +5696,10 @@ prefsAutocorrectToggle?.addEventListener('change', () => {
     localStorage.setItem("vaii_autocorrect", String(prefsAutocorrectToggle.checked));
 });
 
+prefsDeveloperModeToggle?.addEventListener('change', () => {
+    localStorage.setItem("vaii_developer_mode", String(prefsDeveloperModeToggle.checked));
+});
+
 prefsCloseBtn?.addEventListener('click', () => {
     if (prefsDrawer) prefsDrawer.style.display = "none";
 });
@@ -5703,6 +5710,7 @@ prefsSaveBtn?.addEventListener('click', () => {
     const selectedTheme = prefsThemeSelect?.value === "light" ? "light" : "dark";
     localStorage.setItem("vaii_theme", selectedTheme);
     localStorage.setItem("vaii_autocorrect", String(prefsAutocorrectToggle?.checked === true));
+    localStorage.setItem("vaii_developer_mode", String(prefsDeveloperModeToggle?.checked === true));
     applyVaiiTheme(selectedTheme);
     if (prefsDrawer) prefsDrawer.style.display = "none";
     void refreshGeminiModelOptions();
@@ -7528,6 +7536,7 @@ onAuthStateChanged(auth, (user) => {
 });
 
 document.getElementById("school-launch-btn")?.addEventListener("click", openVAiiSchool);
+document.getElementById("maps-launch-btn")?.addEventListener("click", openVAiiMaps);
 document.getElementById("school-notification-open")?.addEventListener("click", openVAiiSchool);
 document.getElementById("school-notification-dismiss")?.addEventListener("click", () => {
     const alert = document.getElementById("school-notification");
