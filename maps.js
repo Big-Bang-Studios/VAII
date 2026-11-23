@@ -1,6 +1,7 @@
 const DEVELOPER_MODE_KEY = "vaii_developer_mode";
 const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
+const MAX_PRINTABLE_ROUTE_STEPS = 10;
 
 let overlay = null;
 let mapElements = null;
@@ -11,9 +12,18 @@ let accuracyCircle = null;
 let destinationMarker = null;
 let activeRoute = null;
 let currentLocation = null;
+let currentRoute = null;
+let navigationWatchId = null;
+let navigationStepIndex = 0;
+let announcedNavigationStep = -1;
+let closestNavigationStepDistance = Infinity;
 
 export function isDeveloperModeEnabled(storage = localStorage) {
     return storage.getItem(DEVELOPER_MODE_KEY) === "true";
+}
+
+export function canPrintRoute(stepCount) {
+    return Number.isInteger(stepCount) && stepCount >= 0 && stepCount <= MAX_PRINTABLE_ROUTE_STEPS;
 }
 
 function isValidCoordinate(value) {
@@ -52,9 +62,19 @@ export function parseDirectionsResponse(data) {
     }
     const steps = (route.legs || []).flatMap(leg => (leg.steps || []).map(step => {
         const maneuver = step.maneuver || {};
-        const direction = [maneuver.type, maneuver.modifier].filter(Boolean).join(" ");
-        const road = step.name ? ` onto ${step.name}` : "";
-        return `${direction || "Continue"}${road}`;
+        const type = maneuver.type || "continue";
+        const modifier = maneuver.modifier ? ` ${maneuver.modifier}` : "";
+        const direction = type === "depart"
+            ? "Head out"
+            : type === "arrive"
+                ? "Arrive at your destination"
+                : `${type}${modifier}`;
+        const road = step.name && type !== "arrive" ? ` onto ${step.name}` : "";
+        return {
+            instruction: `${direction}${road}`,
+            distance: Number.isFinite(step.distance) ? step.distance : 0,
+            location: Array.isArray(maneuver.location) ? maneuver.location : null
+        };
     }));
     return {
         coordinates,
@@ -109,15 +129,33 @@ function createOverlay() {
             #vaii-maps-overlay button,#vaii-maps-overlay input,#vaii-maps-overlay select { font:inherit; }
             #vaii-maps-overlay button { border:1px solid #536a7c; border-radius:6px; padding:8px 11px; background:#20303d; color:#fff; cursor:pointer; }
             #vaii-maps-overlay button:disabled { opacity:.55; cursor:wait; }
-            .vaii-maps-header,.vaii-maps-controls,.vaii-maps-search { display:flex; align-items:center; gap:8px; }
+            .vaii-maps-header,.vaii-maps-controls,.vaii-maps-search,.vaii-maps-actions { display:flex; align-items:center; gap:8px; }
             .vaii-maps-header { justify-content:space-between; }
-            .vaii-maps-controls { flex-wrap:wrap; }
+            .vaii-maps-controls,.vaii-maps-actions { flex-wrap:wrap; }
             .vaii-maps-search input { flex:1; min-width:90px; border:1px solid #536a7c; border-radius:6px; padding:9px; background:#17232c; color:#fff; }
-            #vaii-maps-map { flex:1; min-height:180px; border-radius:8px; background:#1b2933; }
+            #vaii-maps-map { flex:0 0 auto; height:clamp(240px, 42vh, 480px); min-height:240px; border-radius:8px; background:#1b2933; }
             #vaii-maps-status { min-height:1.3em; color:#b9c9d6; }
             #vaii-maps-warning { padding:9px; border:1px solid #9a6b22; border-radius:6px; color:#ffd58b; background:#382b18; line-height:1.4; }
-            #vaii-maps-steps { overflow:auto; max-height:22vh; margin:0; padding-left:25px; color:#d5dde3; }
-            @media (max-width:520px) { #vaii-maps-overlay { padding:9px; } .vaii-maps-controls > * { flex:1; } }
+            #vaii-maps-steps { overflow:visible; margin:0; padding-left:25px; color:#d5dde3; line-height:1.5; }
+            #vaii-maps-steps li { padding:3px 0; overflow-wrap:anywhere; }
+            @media (max-width:520px) {
+                #vaii-maps-overlay { gap:8px; padding:9px; padding-bottom:max(9px, env(safe-area-inset-bottom)); }
+                .vaii-maps-controls > *, .vaii-maps-actions > *, .vaii-maps-search > * { flex:1; min-width:0; }
+                .vaii-maps-controls label { flex-basis:100%; }
+                #vaii-maps-map { height:38vh; min-height:210px; }
+            }
+            @media print {
+                html, body { position:static !important; height:auto !important; width:auto !important; overflow:visible !important; background:#fff !important; color:#111 !important; }
+                body > *:not(#vaii-maps-overlay) { display:none !important; }
+                #vaii-maps-overlay { position:static !important; inset:auto !important; display:block !important; width:100% !important; height:auto !important; overflow:visible !important; padding:0 !important; background:#fff !important; color:#111 !important; }
+                #vaii-maps-overlay .vaii-maps-header button, #vaii-maps-overlay .vaii-maps-controls,
+                #vaii-maps-overlay .vaii-maps-search, #vaii-maps-overlay .vaii-maps-actions, #vaii-maps-overlay #vaii-maps-warning,
+                #vaii-maps-overlay #vaii-maps-status, #vaii-maps-overlay .vaii-maps-privacy { display:none !important; }
+                #vaii-maps-overlay #vaii-maps-print-summary { display:block !important; }
+                #vaii-maps-overlay #vaii-maps-map { height:52vh !important; min-height:0 !important; margin:10px 0; break-inside:avoid; }
+                #vaii-maps-overlay #vaii-maps-steps { display:block !important; max-height:none !important; color:#111 !important; }
+                #vaii-maps-overlay #vaii-maps-steps li { break-inside:avoid; }
+            }
         </style>
         <header class="vaii-maps-header">
             <strong>🗺️ VAII Maps</strong>
@@ -125,22 +163,28 @@ function createOverlay() {
         </header>
         <div class="vaii-maps-controls">
             <button type="button" id="vaii-maps-locate">Locate me</button>
-            <label id="vaii-maps-nav-label" hidden><input type="checkbox" id="vaii-maps-nav-toggle"> Experimental navigation</label>
-            <select id="vaii-maps-mode" aria-label="Travel mode" hidden>
+            <label id="vaii-maps-nav-label" hidden><input type="checkbox" id="vaii-maps-nav-toggle"> Voice-guided live navigation</label>
+            <select id="vaii-maps-mode" aria-label="Travel mode">
                 <option value="walking">Walking</option>
                 <option value="driving">Driving</option>
             </select>
         </div>
-        <div class="vaii-maps-search" id="vaii-maps-search" hidden>
+        <div class="vaii-maps-search" id="vaii-maps-search">
             <input id="vaii-maps-destination" type="search" placeholder="Enter a destination" autocomplete="street-address">
             <button type="button" id="vaii-maps-route">Get directions</button>
         </div>
         <div id="vaii-maps-warning" hidden>
-            Experimental routes can be inaccurate, incomplete, or out of date. You are responsible for how you use them. Follow signs and local laws; never interact with the app while driving.
+            Experimental voice guidance can be inaccurate, incomplete, or out of date. You are responsible for how you use it. Follow signs and local laws; never interact with the app while driving.
         </div>
         <div id="vaii-maps-status" role="status" aria-live="polite">Allow precise location when prompted to show your location dot.</div>
-        <small style="color:#9eabb5;">Map tiles load from OpenStreetMap. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services.</small>
+        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles load from OpenStreetMap. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services.</small>
         <div id="vaii-maps-map" aria-label="OpenStreetMap"></div>
+        <p id="vaii-maps-print-summary" hidden></p>
+        <div class="vaii-maps-actions">
+            <button type="button" id="vaii-maps-print" disabled>Print / Save PDF</button>
+            <button type="button" id="vaii-maps-start-navigation" hidden disabled>Start live navigation</button>
+            <button type="button" id="vaii-maps-stop-navigation" hidden>Stop navigation</button>
+        </div>
         <ol id="vaii-maps-steps" hidden></ol>
     `;
     document.body.append(overlay);
@@ -153,6 +197,10 @@ function createOverlay() {
         search: overlay.querySelector("#vaii-maps-search"),
         destination: overlay.querySelector("#vaii-maps-destination"),
         route: overlay.querySelector("#vaii-maps-route"),
+        print: overlay.querySelector("#vaii-maps-print"),
+        printSummary: overlay.querySelector("#vaii-maps-print-summary"),
+        startNavigation: overlay.querySelector("#vaii-maps-start-navigation"),
+        stopNavigation: overlay.querySelector("#vaii-maps-stop-navigation"),
         warning: overlay.querySelector("#vaii-maps-warning"),
         status: overlay.querySelector("#vaii-maps-status"),
         map: overlay.querySelector("#vaii-maps-map"),
@@ -162,29 +210,167 @@ function createOverlay() {
     mapElements.close.addEventListener("click", closeVAiiMaps);
     mapElements.locate.addEventListener("click", locateUser);
     mapElements.navToggle.addEventListener("change", () => {
-        if (!isDeveloperModeEnabled()) {
-            mapElements.navToggle.checked = false;
-            setMapStatus("Turn on Developer mode in System Preferences to use experimental navigation.", true);
-            return;
-        }
-        if (mapElements.navToggle.checked && !window.confirm(
-            "Experimental navigation may be inaccurate or incomplete. Follow signs and local laws, and do not use this app while driving. Continue?"
+        const enabled = mapElements.navToggle.checked;
+        mapElements.warning.hidden = !enabled;
+        if (!enabled) stopLiveNavigation();
+        mapElements.startNavigation.hidden = !enabled;
+        if (enabled && !window.confirm(
+            "Voice-guided navigation is experimental and may be inaccurate or incomplete. Follow signs and local laws, and do not use this app while driving. Continue?"
         )) {
             mapElements.navToggle.checked = false;
+            mapElements.warning.hidden = true;
+            mapElements.startNavigation.hidden = true;
             return;
         }
-        const enabled = mapElements.navToggle.checked;
-        mapElements.mode.hidden = !enabled;
-        mapElements.search.hidden = !enabled;
-        mapElements.warning.hidden = !enabled;
-        mapElements.steps.hidden = !enabled || !mapElements.steps.childElementCount;
-        setMapStatus(enabled ? "Experimental navigation enabled. Enter a destination to request a route." : "Navigation stopped.");
+        mapElements.startNavigation.hidden = !enabled || !currentRoute;
+        setMapStatus(enabled
+            ? currentRoute
+                ? "Experimental voice guidance is ready. Start live navigation when you are ready."
+                : "Experimental voice guidance is on. Request a route, then start navigation."
+            : "Live navigation stopped.");
     });
     mapElements.route.addEventListener("click", requestDirections);
+    mapElements.print.addEventListener("click", () => window.print());
+    mapElements.startNavigation.addEventListener("click", startLiveNavigation);
+    mapElements.stopNavigation.addEventListener("click", stopLiveNavigation);
     mapElements.destination.addEventListener("keydown", event => {
         if (event.key === "Enter") requestDirections();
     });
     return overlay;
+}
+
+function stopLiveNavigation() {
+    if (navigationWatchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(navigationWatchId);
+        navigationWatchId = null;
+    }
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (mapElements) {
+        mapElements.stopNavigation.hidden = true;
+        mapElements.startNavigation.hidden = !mapElements.navToggle.checked || !currentRoute;
+    }
+}
+
+function formatVoiceDistance(meters) {
+    if (meters >= 1000) {
+        const kilometers = Math.round(meters / 100) / 10;
+        return `${kilometers} kilometer${kilometers === 1 ? "" : "s"}`;
+    }
+    const rounded = Math.max(10, Math.round(meters / 10) * 10);
+    return `${rounded} meters`;
+}
+
+function distanceBetween(first, second) {
+    const radians = degrees => degrees * Math.PI / 180;
+    const latitudeDelta = radians(second.latitude - first.latitude);
+    const longitudeDelta = radians(second.longitude - first.longitude);
+    const latitude1 = radians(first.latitude);
+    const latitude2 = radians(second.latitude);
+    const value = Math.sin(latitudeDelta / 2) ** 2 +
+        Math.cos(latitude1) * Math.cos(latitude2) * Math.sin(longitudeDelta / 2) ** 2;
+    return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
+function speakNavigationInstruction(text) {
+    if (!window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") return false;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new window.SpeechSynthesisUtterance(text));
+    return true;
+}
+
+function updateNavigationPosition(position) {
+    const location = {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy
+    };
+    updateLocationMarker(location, window.L);
+    if (!currentRoute || navigationStepIndex >= currentRoute.steps.length) return;
+
+    let step = currentRoute.steps[navigationStepIndex];
+    while (step && !step.location) {
+        navigationStepIndex++;
+        step = currentRoute.steps[navigationStepIndex];
+    }
+    if (!step) {
+        setMapStatus("You have reached the end of the route.");
+        stopLiveNavigation();
+        speakNavigationInstruction("You have reached the end of the route.");
+        return;
+    }
+
+    const metersToManeuver = distanceBetween(location, {
+        longitude: step.location[0],
+        latitude: step.location[1]
+    });
+    const isWalking = mapElements.mode.value === "walking";
+    const announceWithin = isWalking ? 180 : 700;
+    const reachedWithin = Math.max(isWalking ? 15 : 30, location.accuracy || 0);
+    if (metersToManeuver <= announceWithin && announcedNavigationStep !== navigationStepIndex) {
+        const announcement = `In ${formatVoiceDistance(metersToManeuver)}, ${step.instruction}.`;
+        setMapStatus(announcement);
+        speakNavigationInstruction(announcement);
+        announcedNavigationStep = navigationStepIndex;
+        closestNavigationStepDistance = metersToManeuver;
+    }
+    if (metersToManeuver <= reachedWithin) {
+        navigationStepIndex++;
+        announcedNavigationStep = -1;
+        closestNavigationStepDistance = Infinity;
+        return;
+    }
+    if (announcedNavigationStep === navigationStepIndex) {
+        if (metersToManeuver < closestNavigationStepDistance) {
+            closestNavigationStepDistance = metersToManeuver;
+        } else if (metersToManeuver > closestNavigationStepDistance + Math.max(50, location.accuracy || 0)) {
+            navigationStepIndex++;
+            announcedNavigationStep = -1;
+            closestNavigationStepDistance = Infinity;
+            const message = "You may have passed that turn. Continue carefully and follow road signs.";
+            setMapStatus(message, true);
+            speakNavigationInstruction(message);
+        }
+    }
+}
+
+function startLiveNavigation() {
+    if (!isDeveloperModeEnabled()) {
+        setMapStatus("Turn on Developer mode in System Preferences to use voice-guided live navigation.", true);
+        return;
+    }
+    if (!mapElements.navToggle.checked || !currentRoute || !currentLocation) {
+        setMapStatus("Enable voice guidance and calculate a route before starting navigation.", true);
+        return;
+    }
+    if (!navigator.geolocation?.watchPosition) {
+        setMapStatus("This browser does not support live location tracking.", true);
+        return;
+    }
+    if (navigationWatchId !== null) stopLiveNavigation();
+    navigationStepIndex = 0;
+    announcedNavigationStep = -1;
+    closestNavigationStepDistance = Infinity;
+    const announce = currentRoute.steps.find(step =>
+        step.location && !step.instruction.startsWith("Arrive at")
+    );
+    if (announce) {
+        const message = `Navigation started. ${announce.instruction}.`;
+        speakNavigationInstruction(message);
+        setMapStatus(message);
+    }
+    mapElements.startNavigation.hidden = true;
+    mapElements.stopNavigation.hidden = false;
+    navigationWatchId = navigator.geolocation.watchPosition(
+        updateNavigationPosition,
+        error => {
+            const message = error.code === 1
+                ? "Live location permission was denied. Allow location access to continue navigation."
+                : "Live location was interrupted. Check your device location settings.";
+            setMapStatus(message, true);
+            stopLiveNavigation();
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+    );
 }
 
 export function getPreciseLocation(geolocation = navigator.geolocation) {
@@ -277,10 +463,6 @@ function formatRouteDistance(meters) {
 }
 
 async function requestDirections() {
-    if (!isDeveloperModeEnabled() || !mapElements.navToggle.checked) {
-        setMapStatus("Enable Developer mode and experimental navigation first.", true);
-        return;
-    }
     if (!currentLocation) {
         setMapStatus("Precise location is required. Tap Locate me and allow location access.", true);
         return;
@@ -293,6 +475,9 @@ async function requestDirections() {
     }
 
     mapElements.route.disabled = true;
+    mapElements.print.disabled = true;
+    mapElements.startNavigation.disabled = true;
+    currentRoute = null;
     mapElements.steps.replaceChildren();
     mapElements.steps.hidden = true;
     setMapStatus("Finding the destination and calculating a route…");
@@ -303,6 +488,7 @@ async function requestDirections() {
         const response = await fetch(url);
         if (!response.ok) throw new Error("The directions service is unavailable.");
         const route = parseDirectionsResponse(await response.json());
+        currentRoute = route;
 
         if (destinationMarker) destinationMarker.remove();
         if (activeRoute) activeRoute.remove();
@@ -315,14 +501,30 @@ async function requestDirections() {
         mapInstance.fitBounds(activeRoute.getBounds(), { padding: [24, 24] });
 
         const durationMinutes = Math.max(1, Math.round(route.duration / 60));
-        setMapStatus(`${mode === "walking" ? "Walking" : "Driving"} route: ${formatRouteDistance(route.distance)}, about ${durationMinutes} min.`);
+        const routeSummary = `${mode === "walking" ? "Walking" : "Driving"} route: ${formatRouteDistance(route.distance)}, about ${durationMinutes} min.`;
+        const printable = canPrintRoute(route.steps.length);
+        mapElements.printSummary.textContent =
+            `${mode === "walking" ? "Walking" : "Driving"} directions to ${destination.label}. ` +
+            `${formatRouteDistance(route.distance)}, about ${durationMinutes} minutes, ${route.steps.length} steps.`;
+        mapElements.print.disabled = !printable;
+        mapElements.startNavigation.hidden = !mapElements.navToggle.checked || !isDeveloperModeEnabled();
+        mapElements.startNavigation.disabled = false;
+        if (printable) {
+            setMapStatus(`${routeSummary} ${route.steps.length} steps; you can print or save this route as PDF.`);
+        } else {
+            setMapStatus(`${routeSummary} This route has ${route.steps.length} steps, so it cannot be printed here. Enable Developer mode and use live navigation.`);
+        }
         const fragment = document.createDocumentFragment();
-        route.steps.forEach(step => {
+        (printable ? route.steps : []).forEach((step, index) => {
             const item = document.createElement("li");
-            item.textContent = step;
+            item.textContent = `${index + 1}. ${step.instruction}${step.distance ? ` (${formatRouteDistance(step.distance)})` : ""}`;
             fragment.append(item);
         });
-        if (!route.steps.length) {
+        if (!printable) {
+            const item = document.createElement("li");
+            item.textContent = "More than 10 steps: use Developer mode voice-guided live navigation. This route cannot be printed.";
+            fragment.append(item);
+        } else if (!route.steps.length) {
             const item = document.createElement("li");
             item.textContent = "Follow the route shown on the map.";
             fragment.append(item);
@@ -330,13 +532,19 @@ async function requestDirections() {
         mapElements.steps.replaceChildren(fragment);
         mapElements.steps.hidden = false;
     } catch (error) {
+        currentRoute = null;
+        mapElements.printSummary.textContent = "";
+        mapElements.print.disabled = true;
+        mapElements.startNavigation.hidden = true;
         setMapStatus(`Could not get directions: ${error.message}`, true);
     } finally {
         mapElements.route.disabled = false;
+        mapElements.startNavigation.disabled = false;
     }
 }
 
 export function closeVAiiMaps() {
+    stopLiveNavigation();
     if (overlay) overlay.hidden = true;
 }
 
@@ -347,11 +555,16 @@ export async function openVAiiMaps() {
     mapElements.destination.value = "";
     mapElements.navToggle.checked = false;
     mapElements.navLabel.hidden = !isDeveloperModeEnabled();
-    mapElements.mode.hidden = true;
-    mapElements.search.hidden = true;
     mapElements.warning.hidden = true;
+    mapElements.startNavigation.hidden = true;
+    mapElements.startNavigation.disabled = true;
+    mapElements.stopNavigation.hidden = true;
+    mapElements.print.disabled = true;
     mapElements.steps.hidden = true;
     mapElements.steps.replaceChildren();
+    currentRoute = null;
+    mapElements.printSummary.textContent = "";
+    stopLiveNavigation();
     currentLocation = null;
     locationMarker?.remove();
     accuracyCircle?.remove();
@@ -362,9 +575,12 @@ export async function openVAiiMaps() {
     destinationMarker = null;
     activeRoute = null;
     if (!isDeveloperModeEnabled()) {
-        setMapStatus("Allow precise location when prompted to show your location dot.");
+        mapElements.navLabel.hidden = true;
+        mapElements.navToggle.checked = false;
+        setMapStatus("Allow precise location when prompted to show your location dot. Directions and printable routes are available without Developer mode.");
     } else {
-        setMapStatus("Allow precise location when prompted. Experimental navigation is available in Developer mode.");
+        mapElements.navLabel.hidden = false;
+        setMapStatus("Allow precise location when prompted. Directions are available now; Developer mode also enables experimental voice navigation.");
     }
 
     const locationPromise = getPreciseLocation().then(location => ({ location }), error => ({ error }));

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const mapsSource = await readFile(fileURLToPath(new URL("../maps.js", import.meta.url)), "utf8");
-const { buildDirectionsUrl, getPreciseLocation, isDeveloperModeEnabled, parseDirectionsResponse } =
+const { buildDirectionsUrl, canPrintRoute, getPreciseLocation, isDeveloperModeEnabled, parseDirectionsResponse } =
     await import(`data:text/javascript;base64,${Buffer.from(mapsSource).toString("base64")}`);
 
 const start = { latitude: 40.7128, longitude: -74.006 };
@@ -17,6 +17,13 @@ test("experimental navigation requires developer mode", () => {
     assert.equal(isDeveloperModeEnabled(storage), true);
     storage.value = "false";
     assert.equal(isDeveloperModeEnabled(storage), false);
+});
+
+test("printable directions are limited to ten steps", () => {
+    assert.equal(canPrintRoute(0), true);
+    assert.equal(canPrintRoute(10), true);
+    assert.equal(canPrintRoute(11), false);
+    assert.equal(canPrintRoute(-1), false);
 });
 
 test("map location permission requests a fresh high-accuracy position", async () => {
@@ -55,14 +62,21 @@ test("route responses expose geometry and readable turn steps", () => {
             legs: [{
                 steps: [
                     { name: "Broadway", maneuver: { type: "depart" } },
-                    { name: "Main Street", maneuver: { type: "turn", modifier: "left" } }
+                    {
+                        name: "Main Street",
+                        distance: 300,
+                        maneuver: { type: "turn", modifier: "left", location: [-73.99, 40.72] }
+                    }
                 ]
             }]
         }]
     });
 
     assert.deepEqual(route.coordinates, [[-74.006, 40.7128], [-73.9352, 40.7306]]);
-    assert.deepEqual(route.steps, ["depart onto Broadway", "turn left onto Main Street"]);
+    assert.deepEqual(route.steps, [
+        { instruction: "Head out onto Broadway", distance: 0, location: null },
+        { instruction: "turn left onto Main Street", distance: 300, location: [-73.99, 40.72] }
+    ]);
     assert.throws(() => parseDirectionsResponse({ code: "NoRoute", routes: [] }), /No route was found/);
     assert.throws(() => parseDirectionsResponse({
         code: "Ok",
