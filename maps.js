@@ -1,4 +1,5 @@
 const DEVELOPER_MODE_KEY = "vaii_developer_mode";
+const MAPS_PREFERENCES_KEY = "vaii_maps_preferences_v1";
 const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
 const MAX_PRINTABLE_ROUTE_STEPS = 10;
@@ -20,6 +21,31 @@ let closestNavigationStepDistance = Infinity;
 
 export function isDeveloperModeEnabled(storage = localStorage) {
     return storage.getItem(DEVELOPER_MODE_KEY) === "true";
+}
+
+export function getMapsPreferences(storage = localStorage) {
+    let saved = {};
+    try {
+        const parsed = JSON.parse(storage.getItem(MAPS_PREFERENCES_KEY) || "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) saved = parsed;
+    } catch {
+        // Ignore invalid or outdated preferences and use safe defaults.
+    }
+    return {
+        mode: saved.mode === "driving" ? "driving" : "walking",
+        liveVoice: saved.liveVoice === true,
+        autoPrint: saved.autoPrint === true
+    };
+}
+
+export function saveMapsPreferences(preferences, storage = localStorage) {
+    const saved = {
+        mode: preferences.mode === "driving" ? "driving" : "walking",
+        liveVoice: preferences.liveVoice === true,
+        autoPrint: preferences.autoPrint === true
+    };
+    storage.setItem(MAPS_PREFERENCES_KEY, JSON.stringify(saved));
+    return saved;
 }
 
 export function canPrintRoute(stepCount) {
@@ -132,6 +158,8 @@ function createOverlay() {
             .vaii-maps-header,.vaii-maps-controls,.vaii-maps-search,.vaii-maps-actions { display:flex; align-items:center; gap:8px; }
             .vaii-maps-header { justify-content:space-between; }
             .vaii-maps-controls,.vaii-maps-actions { flex-wrap:wrap; }
+            .vaii-maps-preferences { display:flex; flex-wrap:wrap; gap:12px; }
+            .vaii-maps-preferences label { display:flex; align-items:center; gap:6px; }
             .vaii-maps-search input { flex:1; min-width:90px; border:1px solid #536a7c; border-radius:6px; padding:9px; background:#17232c; color:#fff; }
             #vaii-maps-map { flex:0 0 auto; height:clamp(240px, 42vh, 480px); min-height:240px; border-radius:8px; background:#1b2933; }
             #vaii-maps-status { min-height:1.3em; color:#b9c9d6; }
@@ -149,7 +177,7 @@ function createOverlay() {
                 body > *:not(#vaii-maps-overlay) { display:none !important; }
                 #vaii-maps-overlay { position:static !important; inset:auto !important; display:block !important; width:100% !important; height:auto !important; overflow:visible !important; padding:0 !important; background:#fff !important; color:#111 !important; }
                 #vaii-maps-overlay .vaii-maps-header button, #vaii-maps-overlay .vaii-maps-controls,
-                #vaii-maps-overlay .vaii-maps-search, #vaii-maps-overlay .vaii-maps-actions, #vaii-maps-overlay #vaii-maps-warning,
+                #vaii-maps-overlay .vaii-maps-search, #vaii-maps-overlay .vaii-maps-actions, #vaii-maps-overlay .vaii-maps-preferences, #vaii-maps-overlay #vaii-maps-warning,
                 #vaii-maps-overlay #vaii-maps-status, #vaii-maps-overlay .vaii-maps-privacy { display:none !important; }
                 #vaii-maps-overlay #vaii-maps-print-summary { display:block !important; }
                 #vaii-maps-overlay #vaii-maps-map { height:52vh !important; min-height:0 !important; margin:10px 0; break-inside:avoid; }
@@ -168,6 +196,9 @@ function createOverlay() {
                 <option value="walking">Walking</option>
                 <option value="driving">Driving</option>
             </select>
+        </div>
+        <div class="vaii-maps-preferences">
+            <label id="vaii-maps-auto-print-label"><input type="checkbox" id="vaii-maps-auto-print"> Automatically print / save PDF after directions</label>
         </div>
         <div class="vaii-maps-search" id="vaii-maps-search">
             <input id="vaii-maps-destination" type="search" placeholder="Enter a destination" autocomplete="street-address">
@@ -193,6 +224,7 @@ function createOverlay() {
         locate: overlay.querySelector("#vaii-maps-locate"),
         navLabel: overlay.querySelector("#vaii-maps-nav-label"),
         navToggle: overlay.querySelector("#vaii-maps-nav-toggle"),
+        autoPrint: overlay.querySelector("#vaii-maps-auto-print"),
         mode: overlay.querySelector("#vaii-maps-mode"),
         search: overlay.querySelector("#vaii-maps-search"),
         destination: overlay.querySelector("#vaii-maps-destination"),
@@ -209,20 +241,47 @@ function createOverlay() {
 
     mapElements.close.addEventListener("click", closeVAiiMaps);
     mapElements.locate.addEventListener("click", locateUser);
+    mapElements.mode.addEventListener("change", () => {
+        saveMapsPreferences({
+            mode: mapElements.mode.value,
+            liveVoice: isDeveloperModeEnabled()
+                ? mapElements.navToggle.checked
+                : getMapsPreferences().liveVoice,
+            autoPrint: mapElements.autoPrint.checked
+        });
+    });
+    mapElements.autoPrint.addEventListener("change", () => {
+        saveMapsPreferences({
+            mode: mapElements.mode.value,
+            liveVoice: isDeveloperModeEnabled()
+                ? mapElements.navToggle.checked
+                : getMapsPreferences().liveVoice,
+            autoPrint: mapElements.autoPrint.checked
+        });
+    });
     mapElements.navToggle.addEventListener("change", () => {
         const enabled = mapElements.navToggle.checked;
-        mapElements.warning.hidden = !enabled;
-        if (!enabled) stopLiveNavigation();
-        mapElements.startNavigation.hidden = !enabled;
         if (enabled && !window.confirm(
             "Voice-guided navigation is experimental and may be inaccurate or incomplete. Follow signs and local laws, and do not use this app while driving. Continue?"
         )) {
             mapElements.navToggle.checked = false;
+            saveMapsPreferences({
+                mode: mapElements.mode.value,
+                liveVoice: false,
+                autoPrint: mapElements.autoPrint.checked
+            });
             mapElements.warning.hidden = true;
             mapElements.startNavigation.hidden = true;
             return;
         }
+        mapElements.warning.hidden = !enabled;
+        if (!enabled) stopLiveNavigation();
         mapElements.startNavigation.hidden = !enabled || !currentRoute;
+        saveMapsPreferences({
+            mode: mapElements.mode.value,
+            liveVoice: enabled,
+            autoPrint: mapElements.autoPrint.checked
+        });
         setMapStatus(enabled
             ? currentRoute
                 ? "Experimental voice guidance is ready. Start live navigation when you are ready."
@@ -531,6 +590,14 @@ async function requestDirections() {
         }
         mapElements.steps.replaceChildren(fragment);
         mapElements.steps.hidden = false;
+        if (printable && mapElements.autoPrint.checked) {
+            window.setTimeout(() => {
+                if (!overlay.hidden && currentRoute === route) window.print();
+            }, 150);
+        }
+        if (mapElements.navToggle.checked && isDeveloperModeEnabled()) {
+            startLiveNavigation();
+        }
     } catch (error) {
         currentRoute = null;
         mapElements.printSummary.textContent = "";
@@ -552,10 +619,13 @@ export async function openVAiiMaps() {
     if (!overlay) createOverlay();
     overlay.hidden = false;
     mapElements.locate.disabled = true;
+    const preferences = getMapsPreferences();
     mapElements.destination.value = "";
-    mapElements.navToggle.checked = false;
+    mapElements.mode.value = preferences.mode;
+    mapElements.autoPrint.checked = preferences.autoPrint;
+    mapElements.navToggle.checked = preferences.liveVoice && isDeveloperModeEnabled();
     mapElements.navLabel.hidden = !isDeveloperModeEnabled();
-    mapElements.warning.hidden = true;
+    mapElements.warning.hidden = !mapElements.navToggle.checked;
     mapElements.startNavigation.hidden = true;
     mapElements.startNavigation.disabled = true;
     mapElements.stopNavigation.hidden = true;

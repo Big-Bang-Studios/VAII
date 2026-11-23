@@ -4,7 +4,15 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const mapsSource = await readFile(fileURLToPath(new URL("../maps.js", import.meta.url)), "utf8");
-const { buildDirectionsUrl, canPrintRoute, getPreciseLocation, isDeveloperModeEnabled, parseDirectionsResponse } =
+const {
+    buildDirectionsUrl,
+    canPrintRoute,
+    getMapsPreferences,
+    getPreciseLocation,
+    isDeveloperModeEnabled,
+    parseDirectionsResponse,
+    saveMapsPreferences
+} =
     await import(`data:text/javascript;base64,${Buffer.from(mapsSource).toString("base64")}`);
 
 const start = { latitude: 40.7128, longitude: -74.006 };
@@ -17,6 +25,38 @@ test("experimental navigation requires developer mode", () => {
     assert.equal(isDeveloperModeEnabled(storage), true);
     storage.value = "false";
     assert.equal(isDeveloperModeEnabled(storage), false);
+});
+
+test("maps mode, automatic voice navigation, and auto-print preferences persist safely", () => {
+    const storage = {
+        value: null,
+        getItem() { return this.value; },
+        setItem(_key, value) { this.value = value; }
+    };
+
+    assert.deepEqual(getMapsPreferences(storage), {
+        mode: "walking",
+        liveVoice: false,
+        autoPrint: false
+    });
+    saveMapsPreferences({ mode: "driving", liveVoice: true, autoPrint: true }, storage);
+    assert.deepEqual(getMapsPreferences(storage), {
+        mode: "driving",
+        liveVoice: true,
+        autoPrint: true
+    });
+
+    storage.value = "not valid json";
+    assert.deepEqual(getMapsPreferences(storage), {
+        mode: "walking",
+        liveVoice: false,
+        autoPrint: false
+    });
+    assert.deepEqual(saveMapsPreferences({ mode: "invalid", liveVoice: 1, autoPrint: true }, storage), {
+        mode: "walking",
+        liveVoice: false,
+        autoPrint: true
+    });
 });
 
 test("printable directions are limited to ten steps", () => {
