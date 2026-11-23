@@ -11,7 +11,8 @@ const {
     getPreciseLocation,
     isDeveloperModeEnabled,
     parseDirectionsResponse,
-    saveMapsPreferences
+    saveMapsPreferences,
+    supportsScreenWakeLock
 } =
     await import(`data:text/javascript;base64,${Buffer.from(mapsSource).toString("base64")}`);
 
@@ -25,6 +26,12 @@ test("experimental navigation requires developer mode", () => {
     assert.equal(isDeveloperModeEnabled(storage), true);
     storage.value = "false";
     assert.equal(isDeveloperModeEnabled(storage), false);
+});
+
+test("screen wake lock support is detected without assuming browser support", () => {
+    assert.equal(supportsScreenWakeLock({ request() {} }), true);
+    assert.equal(supportsScreenWakeLock({}), false);
+    assert.equal(supportsScreenWakeLock(null), false);
 });
 
 test("maps mode, automatic voice navigation, and auto-print preferences persist safely", () => {

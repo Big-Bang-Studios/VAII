@@ -18,6 +18,8 @@ let navigationWatchId = null;
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
+let screenWakeLock = null;
+let screenWakeLockRequestId = 0;
 
 export function isDeveloperModeEnabled(storage = localStorage) {
     return storage.getItem(DEVELOPER_MODE_KEY) === "true";
@@ -50,6 +52,10 @@ export function saveMapsPreferences(preferences, storage = localStorage) {
 
 export function canPrintRoute(stepCount) {
     return Number.isInteger(stepCount) && stepCount >= 0 && stepCount <= MAX_PRINTABLE_ROUTE_STEPS;
+}
+
+export function supportsScreenWakeLock(wakeLock = navigator.wakeLock) {
+    return typeof wakeLock?.request === "function";
 }
 
 function isValidCoordinate(value) {
@@ -163,6 +169,7 @@ function createOverlay() {
             .vaii-maps-search input { flex:1; min-width:90px; border:1px solid #536a7c; border-radius:6px; padding:9px; background:#17232c; color:#fff; }
             #vaii-maps-map { flex:0 0 auto; height:clamp(240px, 42vh, 480px); min-height:240px; border-radius:8px; background:#1b2933; }
             #vaii-maps-status { min-height:1.3em; color:#b9c9d6; }
+            #vaii-maps-wake-lock-status { min-height:1em; color:#91c9a5; font-size:12px; }
             #vaii-maps-warning { padding:9px; border:1px solid #9a6b22; border-radius:6px; color:#ffd58b; background:#382b18; line-height:1.4; }
             #vaii-maps-steps { overflow:visible; margin:0; padding-left:25px; color:#d5dde3; line-height:1.5; }
             #vaii-maps-steps li { padding:3px 0; overflow-wrap:anywhere; }
@@ -208,6 +215,7 @@ function createOverlay() {
             Experimental voice guidance can be inaccurate, incomplete, or out of date. You are responsible for how you use it. Follow signs and local laws; never interact with the app while driving.
         </div>
         <div id="vaii-maps-status" role="status" aria-live="polite">Allow precise location when prompted to show your location dot.</div>
+        <div id="vaii-maps-wake-lock-status" role="status" aria-live="polite"></div>
         <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles load from OpenStreetMap. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services.</small>
         <div id="vaii-maps-map" aria-label="OpenStreetMap"></div>
         <p id="vaii-maps-print-summary" hidden></p>
@@ -235,12 +243,14 @@ function createOverlay() {
         stopNavigation: overlay.querySelector("#vaii-maps-stop-navigation"),
         warning: overlay.querySelector("#vaii-maps-warning"),
         status: overlay.querySelector("#vaii-maps-status"),
+        wakeLockStatus: overlay.querySelector("#vaii-maps-wake-lock-status"),
         map: overlay.querySelector("#vaii-maps-map"),
         steps: overlay.querySelector("#vaii-maps-steps")
     };
 
     mapElements.close.addEventListener("click", closeVAiiMaps);
     mapElements.locate.addEventListener("click", locateUser);
+    document.addEventListener("visibilitychange", handleMapsVisibilityChange);
     mapElements.mode.addEventListener("change", () => {
         saveMapsPreferences({
             mode: mapElements.mode.value,
@@ -296,6 +306,59 @@ function createOverlay() {
         if (event.key === "Enter") requestDirections();
     });
     return overlay;
+}
+
+async function requestScreenWakeLock() {
+    if (!overlay || overlay.hidden || document.visibilityState === "hidden") return;
+    if (screenWakeLock && !screenWakeLock.released) return;
+    if (!supportsScreenWakeLock()) {
+        mapElements.wakeLockStatus.textContent = "This browser does not support keeping the screen awake. Adjust your device screen timeout if needed.";
+        return;
+    }
+
+    const requestId = ++screenWakeLockRequestId;
+    mapElements.wakeLockStatus.textContent = "Requesting screen wake lock…";
+    try {
+        const sentinel = await navigator.wakeLock.request("screen");
+        if (requestId !== screenWakeLockRequestId || !overlay || overlay.hidden || document.visibilityState === "hidden") {
+            await sentinel.release();
+            return;
+        }
+        screenWakeLock = sentinel;
+        mapElements.wakeLockStatus.textContent = "Screen will stay awake while VAII Maps is open.";
+        sentinel.addEventListener("release", () => {
+            if (screenWakeLock !== sentinel) return;
+            screenWakeLock = null;
+            if (overlay && !overlay.hidden && document.visibilityState !== "hidden") {
+                void requestScreenWakeLock();
+            }
+        });
+    } catch (error) {
+        if (requestId !== screenWakeLockRequestId || !overlay || overlay.hidden) return;
+        mapElements.wakeLockStatus.textContent =
+            `Could not keep the screen awake${error?.message ? `: ${error.message}` : "."} Your device may turn off the screen based on its timeout settings.`;
+    }
+}
+
+function releaseScreenWakeLock() {
+    screenWakeLockRequestId++;
+    const activeWakeLock = screenWakeLock;
+    screenWakeLock = null;
+    if (activeWakeLock && !activeWakeLock.released) {
+        activeWakeLock.release().catch(error => {
+            console.error("Could not release the VAII Maps screen wake lock:", error);
+        });
+    }
+}
+
+function handleMapsVisibilityChange() {
+    if (!overlay || overlay.hidden) return;
+    if (document.visibilityState === "hidden") {
+        releaseScreenWakeLock();
+        mapElements.wakeLockStatus.textContent = "Screen wake lock pauses while VAII Maps is in the background.";
+    } else {
+        void requestScreenWakeLock();
+    }
 }
 
 function stopLiveNavigation() {
@@ -611,6 +674,7 @@ async function requestDirections() {
 }
 
 export function closeVAiiMaps() {
+    releaseScreenWakeLock();
     stopLiveNavigation();
     if (overlay) overlay.hidden = true;
 }
@@ -618,6 +682,7 @@ export function closeVAiiMaps() {
 export async function openVAiiMaps() {
     if (!overlay) createOverlay();
     overlay.hidden = false;
+    void requestScreenWakeLock();
     mapElements.locate.disabled = true;
     const preferences = getMapsPreferences();
     mapElements.destination.value = "";
