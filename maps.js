@@ -180,37 +180,80 @@ async function fetchMapsJson(url, fetchImpl = fetch, serviceName = "Location ser
     }
 }
 
-export async function geocodeLocation(query, fetchImpl = fetch) {
+function hasValidProximity(proximity) {
+    return proximity &&
+        Number.isFinite(proximity.latitude) && proximity.latitude >= -90 && proximity.latitude <= 90 &&
+        Number.isFinite(proximity.longitude) && proximity.longitude >= -180 && proximity.longitude <= 180;
+}
+
+function chooseNearestLocation(locations, proximity, query) {
+    const hasExplicitContext = query.includes(",") ||
+        /\b\d{5}(?:-\d{4})?\b/.test(query) ||
+        query.split(/\s+/).length >= 4;
+    if (!hasValidProximity(proximity) || locations.length < 2 || hasExplicitContext) {
+        return locations[0];
+    }
+    return locations.reduce((nearest, location) => {
+        const distance = distanceBetweenCoordinates(location, proximity);
+        const nearestDistance = distanceBetweenCoordinates(nearest, proximity);
+        return distance < nearestDistance ? location : nearest;
+    });
+}
+
+function distanceBetweenCoordinates(first, second) {
+    const radians = degrees => degrees * Math.PI / 180;
+    const latitudeDelta = radians(second.latitude - first.latitude);
+    const longitudeDelta = radians(second.longitude - first.longitude);
+    const haversine = Math.sin(latitudeDelta / 2) ** 2 +
+        Math.cos(radians(first.latitude)) * Math.cos(radians(second.latitude)) *
+        Math.sin(longitudeDelta / 2) ** 2;
+    return 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+}
+
+export async function geocodeLocation(query, fetchImpl = fetch, proximity = null) {
     const cleanQuery = typeof query === "string" ? query.trim() : "";
     if (!cleanQuery) throw new Error("Enter a destination to search.");
+
+    try {
+        const suggestions = await searchLocationSuggestions(cleanQuery, fetchImpl, proximity);
+        if (suggestions.length) return chooseNearestLocation(suggestions, proximity, cleanQuery);
+    } catch {
+        // Try the secondary geocoder if address suggestions are unavailable.
+    }
 
     const url = new URL("https://nominatim.openstreetmap.org/search");
     url.search = new URLSearchParams({
         q: cleanQuery,
         format: "jsonv2",
-        limit: "1"
+        limit: "5"
     });
     const results = await fetchMapsJson(url, fetchImpl, "The destination search service");
-    const result = Array.isArray(results) ? results[0] : null;
-    const latitude = Number(result?.lat);
-    const longitude = Number(result?.lon);
-    const label = typeof result?.display_name === "string" ? result.display_name.trim() : "";
-    if (!label || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
-        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
-        throw new Error("No matching destination was found. Include the city, state, and ZIP code.");
+    const locations = (Array.isArray(results) ? results : []).flatMap(result => {
+        const latitude = Number(result?.lat);
+        const longitude = Number(result?.lon);
+        const label = typeof result?.display_name === "string" ? result.display_name.trim() : "";
+        if (!label || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+            !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return [];
+        return [{ latitude, longitude, label }];
+    });
+    if (!locations.length) {
+        throw new Error("No matching location was found. Try a nearby street, city, or ZIP code.");
     }
-    return { latitude, longitude, label };
+    return chooseNearestLocation(locations, proximity, cleanQuery);
 }
 
-export async function searchLocationSuggestions(query, fetchImpl = fetch) {
+export async function searchLocationSuggestions(query, fetchImpl = fetch, proximity = null) {
     const cleanQuery = typeof query === "string" ? query.trim() : "";
     if (cleanQuery.length < 3) return [];
 
     const url = new URL("https://photon.komoot.io/api/");
-    url.search = new URLSearchParams({ q: cleanQuery, limit: "5", lang: "en" });
-    const response = await fetchImpl(url);
-    if (!response.ok) throw new Error("The address suggestion service is unavailable.");
-    const data = await response.json();
+    const params = new URLSearchParams({ q: cleanQuery, limit: "5", lang: "en" });
+    if (hasValidProximity(proximity)) {
+        params.set("lat", String(proximity.latitude));
+        params.set("lon", String(proximity.longitude));
+    }
+    url.search = params;
+    const data = await fetchMapsJson(url, fetchImpl, "The address suggestion service");
     if (!Array.isArray(data?.features)) {
         throw new Error("The address suggestion service returned an invalid response.");
     }
@@ -563,7 +606,8 @@ function handleDestinationInput() {
         try {
             const suggestions = await searchLocationSuggestions(
                 entered,
-                (url) => fetch(url, { signal: controller.signal })
+                (url) => fetch(url, { signal: controller.signal }),
+                currentLocation
             );
             if (requestId !== addressSuggestionRequestId ||
                 mapElements.destination.value.trim() !== entered) return;
@@ -1004,7 +1048,7 @@ async function geocodeDestination(query) {
                 : "Selected map location"
         };
     }
-    return geocodeLocation(query);
+    return geocodeLocation(query, fetch, currentLocation);
 }
 
 function formatRouteDistance(meters) {

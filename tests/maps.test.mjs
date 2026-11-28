@@ -130,11 +130,19 @@ test("full pasted addresses are geocoded as one query, including city, state, an
             return {
                 ok: true,
                 async json() {
-                    return [{
-                        lat: "39.7817",
-                        lon: "-89.6501",
-                        display_name: "123 Main Street, Springfield, Illinois, 62704, USA"
-                    }];
+                    return {
+                        features: [{
+                            geometry: { coordinates: [-89.6501, 39.7817] },
+                            properties: {
+                                housenumber: "123",
+                                street: "Main Street",
+                                city: "Springfield",
+                                state: "Illinois",
+                                postcode: "62704",
+                                country: "USA"
+                            }
+                        }]
+                    };
                 }
             };
         }
@@ -156,18 +164,23 @@ test("address geocoding retries through the VAII proxy after a browser fetch fai
             requests.push(request);
             if (request instanceof URL) throw new TypeError("Failed to fetch");
             const proxyRequest = new URLSearchParams(request.split("?")[1]);
-            assert.equal(
-                proxyRequest.get("url"),
-                "https://nominatim.openstreetmap.org/search?q=123+Main+Street%2C+Springfield%2C+Illinois+62704&format=jsonv2&limit=1"
-            );
+            assert.match(proxyRequest.get("url"), /^https:\/\/photon\.komoot\.io\/api\/\?q=123\+Main\+Street/);
             return {
                 ok: true,
                 async json() {
-                    return [{
-                        lat: "39.7817",
-                        lon: "-89.6501",
-                        display_name: "123 Main Street, Springfield, Illinois, 62704, USA"
-                    }];
+                    return {
+                        features: [{
+                            geometry: { coordinates: [-89.6501, 39.7817] },
+                            properties: {
+                                housenumber: "123",
+                                street: "Main Street",
+                                city: "Springfield",
+                                state: "Illinois",
+                                postcode: "62704",
+                                country: "USA"
+                            }
+                        }]
+                    };
                 }
             };
         }
@@ -181,14 +194,96 @@ test("address geocoding retries through the VAII proxy after a browser fetch fai
     });
 });
 
-test("full address geocoding does not silently select a different location", async () => {
+test("full address geocoding reports a useful error when no result exists", async () => {
     await assert.rejects(
         geocodeLocation("Springfield, Illinois, 62704", async () => ({
             ok: true,
             async json() { return []; }
         })),
-        /Include the city, state, and ZIP code/
+        /No matching location was found/
     );
+});
+
+test("ambiguous street numbers prefer the result nearest to the current location", async () => {
+    let requestedUrl;
+    const location = await geocodeLocation(
+        "948 Benjamin",
+        async url => {
+            requestedUrl = new URL(url);
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        features: [
+                            {
+                                geometry: { coordinates: [-73.9, 40.7] },
+                                properties: {
+                                    housenumber: "948",
+                                    street: "Benjamin Street",
+                                    city: "New York",
+                                    state: "New York",
+                                    postcode: "10001"
+                                }
+                            },
+                            {
+                                geometry: { coordinates: [-122.4, 37.8] },
+                                properties: {
+                                    housenumber: "948",
+                                    street: "Benjamin Avenue",
+                                    city: "San Francisco",
+                                    state: "California",
+                                    postcode: "94103"
+                                }
+                            }
+                        ]
+                    };
+                }
+            };
+        },
+        { latitude: 37.81, longitude: -122.41 }
+    );
+
+    assert.equal(requestedUrl.searchParams.get("lat"), "37.81");
+    assert.equal(requestedUrl.searchParams.get("lon"), "-122.41");
+    assert.equal(location.label, "948 Benjamin Avenue, San Francisco, California, 94103");
+});
+
+test("full city and ZIP details take priority over proximity", async () => {
+    const location = await geocodeLocation(
+        "948 Benjamin Street, New York, NY 10001",
+        async () => ({
+            ok: true,
+            async json() {
+                return {
+                    features: [
+                        {
+                            geometry: { coordinates: [-73.9, 40.7] },
+                            properties: {
+                                housenumber: "948",
+                                street: "Benjamin Street",
+                                city: "New York",
+                                state: "New York",
+                                postcode: "10001"
+                            }
+                        },
+                        {
+                            geometry: { coordinates: [-122.4, 37.8] },
+                            properties: {
+                                housenumber: "948",
+                                street: "Benjamin Avenue",
+                                city: "San Francisco",
+                                state: "California",
+                                postcode: "94103"
+                            }
+                        }
+                    ]
+                };
+            }
+        }),
+        { latitude: 37.81, longitude: -122.41 }
+    );
+
+    assert.equal(location.label, "948 Benjamin Street, New York, 10001");
 });
 
 test("address suggestions search the entire typed query and include ZIP context", async () => {
