@@ -164,20 +164,20 @@ test("address geocoding retries through the VAII proxy after a browser fetch fai
             requests.push(request);
             if (request instanceof URL) throw new TypeError("Failed to fetch");
             const proxyRequest = new URLSearchParams(request.split("?")[1]);
-            assert.match(proxyRequest.get("url"), /^https:\/\/photon\.komoot\.io\/api\/\?q=123\+Main\+Street/);
+            assert.match(proxyRequest.get("url"), /^https:\/\/geocode\.arcgis\.com\/.*SingleLine=123\+Main\+Street/);
             return {
                 ok: true,
                 async json() {
                     return {
-                        features: [{
-                            geometry: { coordinates: [-89.6501, 39.7817] },
-                            properties: {
-                                housenumber: "123",
-                                street: "Main Street",
-                                city: "Springfield",
-                                state: "Illinois",
-                                postcode: "62704",
-                                country: "USA"
+                        candidates: [{
+                            address: "123 Main Street, Springfield, Illinois, 62704",
+                            score: 100,
+                            location: { x: -89.6501, y: 39.7817 },
+                            attributes: {
+                                Addr_type: "PointAddress",
+                                AddNum: "123",
+                                Postal: "62704",
+                                LongLabel: "123 Main Street, Springfield, Illinois, 62704, USA"
                             }
                         }]
                     };
@@ -192,6 +192,51 @@ test("address geocoding retries through the VAII proxy after a browser fetch fai
         longitude: -89.6501,
         label: "123 Main Street, Springfield, Illinois, 62704, USA"
     });
+});
+
+test("numbered addresses use verified house points and current-location bias", async () => {
+    let requestedUrl;
+    const location = await geocodeLocation(
+        "948 Benjamin",
+        async url => {
+            requestedUrl = new URL(url);
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        candidates: [
+                            {
+                                address: "948 Benjamin Avenue, Winter Park, Florida",
+                                score: 97,
+                                location: { x: -81.366, y: 28.607 },
+                                attributes: {
+                                    Addr_type: "PointAddress",
+                                    AddNum: "948",
+                                    LongLabel: "948 Benjamin Avenue, Winter Park, Florida"
+                                }
+                            },
+                            {
+                                address: "948 Benjamin Trail, Davenport, Florida",
+                                score: 92,
+                                location: { x: -81.577576, y: 28.224413 },
+                                attributes: {
+                                    Addr_type: "PointAddress",
+                                    AddNum: "948",
+                                    LongLabel: "948 Benjamin Trail, Davenport, Florida"
+                                }
+                            }
+                        ]
+                    };
+                }
+            };
+        },
+        { latitude: 28.2241, longitude: -81.5754 }
+    );
+
+    assert.equal(requestedUrl.searchParams.get("location"), "-81.5754,28.2241");
+    assert.equal(location.label, "948 Benjamin Trail, Davenport, Florida");
+    assert.equal(location.latitude, 28.224413);
+    assert.equal(location.longitude, -81.577576);
 });
 
 test("full address geocoding reports a useful error when no result exists", async () => {
@@ -248,67 +293,96 @@ test("ambiguous street numbers prefer the result nearest to the current location
     assert.equal(location.label, "948 Benjamin Avenue, San Francisco, California, 94103");
 });
 
-test("nearby street searches ignore remote house-number matches and snap to the local road", async () => {
+test("numbered destination searches never substitute a nearby street for a missing house", async () => {
     const requests = [];
-    const location = await geocodeLocation(
-        "948 Benjamin",
-        async url => {
-            requests.push(url);
-            if (url.hostname === "photon.komoot.io") {
+    await assert.rejects(
+        geocodeLocation(
+            "948 Benjamin",
+            async url => {
+                requests.push(url);
+                if (url.hostname === "geocode.arcgis.com") {
+                    return { ok: true, async json() { return { candidates: [] }; } };
+                }
+                if (url.hostname === "photon.komoot.io") {
+                    return {
+                        ok: true,
+                        async json() {
+                            return {
+                                features: [{
+                                    geometry: { coordinates: [-80.608332, 43.497632] },
+                                    properties: {
+                                        housenumber: "948",
+                                        street: "Benjamin Road",
+                                        city: "Woolwich",
+                                        state: "Ontario",
+                                        country: "Canada"
+                                    }
+                                }]
+                            };
+                        }
+                    };
+                }
+                assert.equal(url.hostname, "nominatim.openstreetmap.org");
+                assert.equal(url.searchParams.get("bounded"), "1");
                 return {
                     ok: true,
                     async json() {
-                        return {
-                            features: [{
-                                geometry: { coordinates: [-80.608332, 43.497632] },
-                                properties: {
-                                    housenumber: "948",
-                                    street: "Benjamin Road",
-                                    city: "Woolwich",
-                                    state: "Ontario",
-                                    country: "Canada"
-                                }
-                            }]
-                        };
-                    }
-                };
-            }
-            assert.equal(url.hostname, "nominatim.openstreetmap.org");
-            assert.equal(url.searchParams.get("bounded"), "1");
-            assert.ok(url.searchParams.has("viewbox"));
-            return {
-                ok: true,
-                async json() {
-                    return [
-                        {
-                            lat: "28.3164817",
-                            lon: "-81.3755439",
-                            display_name: "Benjamin Drive, Kissimmee, Florida",
-                            geojson: {
-                                type: "LineString",
-                                coordinates: [[-81.376, 28.316], [-81.375, 28.317]]
-                            }
-                        },
-                        {
+                        return [{
                             lat: "28.2241896",
                             lon: "-81.5751409",
                             display_name: "Benjamin Trail, Loughman, Florida",
+                            address: { road: "Benjamin Trail" },
                             geojson: {
                                 type: "LineString",
-                                coordinates: [[-81.576, 28.224], [-81.575, 28.2241], [-81.574, 28.2242]]
+                                coordinates: [[-81.576, 28.224], [-81.575, 28.2241]]
+                            }
+                        }];
+                    }
+                };
+            },
+            { latitude: 28.2241, longitude: -81.5754 }
+        ),
+        /No exact map entry was found for house number 948/
+    );
+
+    assert.equal(requests.length, 3);
+});
+
+test("exact mapped house coordinates are not shifted to the nearby street centerline", async () => {
+    let houseLookupUrl;
+    const location = await geocodeLocation(
+        "948 Benjamin Trail, Loughman, Florida 33858",
+        async url => {
+            houseLookupUrl = url;
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        candidates: [{
+                            address: "948 Benjamin Trail, Loughman, Florida 33858",
+                            score: 100,
+                            location: { x: -81.5754, y: 28.2241 },
+                            attributes: {
+                                Addr_type: "PointAddress",
+                                AddNum: "948",
+                                Postal: "33858",
+                                LongLabel: "948 Benjamin Trail, Loughman, Florida 33858"
                             }
                         }
-                    ];
+                        ]
+                    };
                 }
             };
         },
-        { latitude: 28.2241, longitude: -81.5754 }
+        { latitude: 28.2244, longitude: -81.57651 }
     );
 
-    assert.equal(requests.length, 2);
-    assert.equal(location.label, "Benjamin Trail, Loughman, Florida");
-    assert.ok(Math.abs(location.latitude - 28.2241) < 0.0001);
-    assert.ok(Math.abs(location.longitude - -81.5754) < 0.0001);
+    assert.equal(houseLookupUrl.hostname, "geocode.arcgis.com");
+    assert.deepEqual(location, {
+        latitude: 28.2241,
+        longitude: -81.5754,
+        label: "948 Benjamin Trail, Loughman, Florida 33858"
+    });
 });
 
 test("full city and ZIP details take priority over proximity", async () => {

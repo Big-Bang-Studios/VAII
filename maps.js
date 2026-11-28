@@ -193,6 +193,27 @@ function isNearbyStreetSearch(query, proximity) {
         /^\d+\s+\S/.test(query);
 }
 
+function getRequestedHouseNumber(query) {
+    return query.match(/^\s*(\d+[a-z]?(?:-\d+[a-z]?)?)\s+/i)?.[1]?.toLowerCase() || null;
+}
+
+function isRequestedHouseNumber(query, candidateNumber) {
+    const requestedNumber = getRequestedHouseNumber(query);
+    return !requestedNumber ||
+        (typeof candidateNumber === "string" && candidateNumber.trim().toLowerCase() === requestedNumber);
+}
+
+function getRequestedPostalCode(query) {
+    return query.match(/\b\d{5}(?:-\d{4})?\b/)?.[0] || null;
+}
+
+function matchesRequestedPostalCode(query, candidatePostalCode) {
+    const requestedPostalCode = getRequestedPostalCode(query);
+    return !requestedPostalCode ||
+        (typeof candidatePostalCode === "string" &&
+            candidatePostalCode.startsWith(requestedPostalCode.slice(0, 5)));
+}
+
 function chooseNearestLocation(locations, proximity, query) {
     const hasExplicitContext = query.includes(",") ||
         /\b\d{5}(?:-\d{4})?\b/.test(query) ||
@@ -204,6 +225,43 @@ function chooseNearestLocation(locations, proximity, query) {
         const distance = distanceBetweenCoordinates(location, proximity);
         const nearestDistance = distanceBetweenCoordinates(nearest, proximity);
         return distance < nearestDistance ? location : nearest;
+    });
+}
+
+async function searchExactAddressCandidates(query, fetchImpl, proximity) {
+    if (!getRequestedHouseNumber(query)) return [];
+
+    const url = new URL("https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates");
+    const params = new URLSearchParams({
+        SingleLine: query,
+        f: "json",
+        outFields: "*",
+        maxLocations: "20"
+    });
+    if (hasValidProximity(proximity)) {
+        params.set("location", `${proximity.longitude},${proximity.latitude}`);
+    }
+    url.search = params;
+    const data = await fetchMapsJson(url, fetchImpl, "The address search service");
+    if (!Array.isArray(data?.candidates)) {
+        throw new Error("The address search service returned an invalid response.");
+    }
+
+    return data.candidates.flatMap(candidate => {
+        const attributes = candidate?.attributes;
+        const latitude = Number(candidate?.location?.y);
+        const longitude = Number(candidate?.location?.x);
+        const label = typeof attributes?.LongLabel === "string"
+            ? attributes.LongLabel
+            : typeof candidate?.address === "string"
+                ? candidate.address
+                : "";
+        if (attributes?.Addr_type !== "PointAddress" ||
+            !isRequestedHouseNumber(query, String(attributes.AddNum ?? "")) ||
+            !matchesRequestedPostalCode(query, String(attributes.Postal ?? "")) ||
+            !label.trim() || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+            !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return [];
+        return [{ latitude, longitude, label: label.trim() }];
     });
 }
 
@@ -232,8 +290,7 @@ export async function geocodeLocation(query, fetchImpl = fetch, proximity = null
     const params = new URLSearchParams({
         q: cleanQuery,
         format: "jsonv2",
-        limit: "10",
-        polygon_geojson: "1"
+        limit: "10"
     });
     const nearbySearch = isNearbyStreetSearch(cleanQuery, proximity);
     if (nearbySearch) {
@@ -254,18 +311,18 @@ export async function geocodeLocation(query, fetchImpl = fetch, proximity = null
         const longitude = Number(result?.lon);
         const label = typeof result?.display_name === "string" ? result.display_name.trim() : "";
         if (!label || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
-            !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return [];
-        const location = { latitude, longitude, label };
-        if (nearbySearch) {
-            const nearestRoadPoint = findNearestRoadPoint(result.geojson, proximity);
-            if (nearestRoadPoint) {
-                location.latitude = nearestRoadPoint.latitude;
-                location.longitude = nearestRoadPoint.longitude;
-            }
-        }
-        return [location];
+            !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+            !isRequestedHouseNumber(cleanQuery, result.address?.house_number)) return [];
+        return [{ latitude, longitude, label }];
     });
     if (!locations.length) {
+        if (getRequestedHouseNumber(cleanQuery)) {
+            throw new Error(
+                `No exact map entry was found for house number ${getRequestedHouseNumber(cleanQuery)}. ` +
+                "The map only has nearby street data, so it would be unsafe to guess. " +
+                "Choose a numbered address suggestion, tap the exact destination on the map, or enter its coordinates."
+            );
+        }
         if (nearbySearch) {
             throw new Error("No nearby match was found. Add the city, state, or ZIP code to search farther away.");
         }
@@ -277,6 +334,17 @@ export async function geocodeLocation(query, fetchImpl = fetch, proximity = null
 export async function searchLocationSuggestions(query, fetchImpl = fetch, proximity = null) {
     const cleanQuery = typeof query === "string" ? query.trim() : "";
     if (cleanQuery.length < 3) return [];
+
+    if (getRequestedHouseNumber(cleanQuery)) {
+        try {
+            const exactAddresses = await searchExactAddressCandidates(cleanQuery, fetchImpl, proximity);
+            if (exactAddresses.length) {
+                return exactAddresses.slice(0, 5);
+            }
+        } catch {
+            // Use Photon suggestions if the address-point service is unavailable.
+        }
+    }
 
     const url = new URL("https://photon.komoot.io/api/");
     const params = new URLSearchParams({ q: cleanQuery, limit: "20", lang: "en" });
@@ -314,7 +382,9 @@ export async function searchLocationSuggestions(query, fetchImpl = fetch, proxim
         const uniqueParts = parts.filter((part, index) =>
             parts.findIndex(candidate => candidate.toLowerCase() === part.toLowerCase()) === index
         );
-        if (!uniqueParts.length) return [];
+        if (!uniqueParts.length ||
+            !isRequestedHouseNumber(cleanQuery, properties.housenumber) ||
+            !matchesRequestedPostalCode(cleanQuery, properties.postcode)) return [];
         return [{
             latitude: coordinates[1],
             longitude: coordinates[0],
@@ -329,46 +399,6 @@ export async function searchLocationSuggestions(query, fetchImpl = fetch, proxim
             distanceBetweenCoordinates(first, proximity) - distanceBetweenCoordinates(second, proximity)
         )
         .slice(0, 5);
-}
-
-function findNearestRoadPoint(geometry, proximity) {
-    const lines = geometry?.type === "LineString"
-        ? [geometry.coordinates]
-        : geometry?.type === "MultiLineString"
-            ? geometry.coordinates
-            : [];
-    if (!Array.isArray(lines) || !hasValidProximity(proximity)) return null;
-
-    const latitudeRadians = proximity.latitude * Math.PI / 180;
-    const longitudeScale = Math.cos(latitudeRadians);
-    let nearest = null;
-    for (const line of lines) {
-        if (!Array.isArray(line)) continue;
-        for (let index = 1; index < line.length; index++) {
-            const previous = line[index - 1];
-            const next = line[index];
-            if (!Array.isArray(previous) || !Array.isArray(next) ||
-                !Number.isFinite(previous[0]) || !Number.isFinite(previous[1]) ||
-                !Number.isFinite(next[0]) || !Number.isFinite(next[1])) continue;
-
-            const startX = (previous[0] - proximity.longitude) * longitudeScale;
-            const startY = previous[1] - proximity.latitude;
-            const endX = (next[0] - proximity.longitude) * longitudeScale;
-            const endY = next[1] - proximity.latitude;
-            const deltaX = endX - startX;
-            const deltaY = endY - startY;
-            const lengthSquared = deltaX * deltaX + deltaY * deltaY;
-            const fraction = lengthSquared
-                ? Math.max(0, Math.min(1, -(startX * deltaX + startY * deltaY) / lengthSquared))
-                : 0;
-            const longitude = previous[0] + (next[0] - previous[0]) * fraction;
-            const latitude = previous[1] + (next[1] - previous[1]) * fraction;
-            const candidate = { latitude, longitude };
-            const distance = distanceBetweenCoordinates(candidate, proximity);
-            if (!nearest || distance < nearest.distance) nearest = { ...candidate, distance };
-        }
-    }
-    return nearest ? { latitude: nearest.latitude, longitude: nearest.longitude } : null;
 }
 
 export function parseDirectionsResponse(data) {
