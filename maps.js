@@ -491,7 +491,7 @@ function createOverlay() {
             .vaii-maps-search input { flex:1; min-width:90px; border:1px solid #536a7c; border-radius:6px; padding:9px; background:#17232c; color:#fff; }
             #vaii-maps-map { flex:0 0 auto; height:clamp(240px, 42vh, 480px); min-height:240px; border-radius:8px; background:#1b2933; }
             #vaii-maps-status { min-height:1.3em; color:#b9c9d6; }
-            #vaii-maps-wake-lock-status { min-height:1em; color:#91c9a5; font-size:12px; }
+            #vaii-maps-wake-lock-status { min-height:1em; margin-top:5px; color:#91c9a5; font-size:12px; }
             #vaii-maps-warning { padding:9px; border:1px solid #9a6b22; border-radius:6px; color:#ffd58b; background:#382b18; line-height:1.4; }
             #vaii-maps-steps { overflow:visible; margin:0; padding-left:25px; color:#d5dde3; line-height:1.5; }
             #vaii-maps-steps li { padding:3px 0; overflow-wrap:anywhere; }
@@ -1223,9 +1223,9 @@ async function requestDirections() {
             setMapStatus(`${routeSummary} This route has ${route.steps.length} steps, so it cannot be printed here. Enable Developer mode and use live navigation.`);
         }
         const fragment = document.createDocumentFragment();
-        (printable ? route.steps : []).forEach((step, index) => {
+        (printable ? route.steps : []).forEach(step => {
             const item = document.createElement("li");
-            item.textContent = `${index + 1}. ${step.instruction}${step.distance ? ` (${formatRouteDistance(step.distance)})` : ""}`;
+            item.textContent = `${step.instruction}${step.distance ? ` (${formatRouteDistance(step.distance)})` : ""}`;
             fragment.append(item);
         });
         if (!printable) {
