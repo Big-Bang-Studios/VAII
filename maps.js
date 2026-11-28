@@ -18,6 +18,10 @@ let currentLocation = null;
 let currentRoute = null;
 let currentDestination = null;
 let favoritePlaces = [];
+let addressSuggestions = [];
+let addressSuggestionTimer = null;
+let addressSuggestionController = null;
+let addressSuggestionRequestId = 0;
 let contactLocationMarkers = new Map();
 let contactLocationTimers = new Map();
 let unsubscribeContactLocations = null;
@@ -152,6 +156,76 @@ export function buildDirectionsUrl(mode, start, destination) {
     return `${service}/${coordinates}?overview=full&geometries=geojson&steps=true`;
 }
 
+export async function geocodeLocation(query, fetchImpl = fetch) {
+    const cleanQuery = typeof query === "string" ? query.trim() : "";
+    if (!cleanQuery) throw new Error("Enter a destination to search.");
+
+    const url = new URL("https://nominatim.openstreetmap.org/search");
+    url.search = new URLSearchParams({
+        q: cleanQuery,
+        format: "jsonv2",
+        limit: "1"
+    });
+    const response = await fetchImpl(url);
+    if (!response.ok) throw new Error("The destination search service is unavailable.");
+    const results = await response.json();
+    const result = Array.isArray(results) ? results[0] : null;
+    const latitude = Number(result?.lat);
+    const longitude = Number(result?.lon);
+    const label = typeof result?.display_name === "string" ? result.display_name.trim() : "";
+    if (!label || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+        throw new Error("No matching destination was found. Include the city, state, and ZIP code.");
+    }
+    return { latitude, longitude, label };
+}
+
+export async function searchLocationSuggestions(query, fetchImpl = fetch) {
+    const cleanQuery = typeof query === "string" ? query.trim() : "";
+    if (cleanQuery.length < 3) return [];
+
+    const url = new URL("https://photon.komoot.io/api/");
+    url.search = new URLSearchParams({ q: cleanQuery, limit: "5", lang: "en" });
+    const response = await fetchImpl(url);
+    if (!response.ok) throw new Error("The address suggestion service is unavailable.");
+    const data = await response.json();
+    if (!Array.isArray(data?.features)) {
+        throw new Error("The address suggestion service returned an invalid response.");
+    }
+
+    return data.features.flatMap(feature => {
+        const coordinates = feature?.geometry?.coordinates;
+        const properties = feature?.properties;
+        if (!Array.isArray(coordinates) || coordinates.length < 2 ||
+            !Number.isFinite(coordinates[0]) || coordinates[0] < -180 || coordinates[0] > 180 ||
+            !Number.isFinite(coordinates[1]) || coordinates[1] < -90 || coordinates[1] > 90 ||
+            !properties || typeof properties !== "object") {
+            return [];
+        }
+
+        const streetAddress = [properties.housenumber, properties.street].filter(Boolean).join(" ");
+        const primary = properties.name && properties.name !== properties.street
+            ? properties.name
+            : streetAddress || properties.name || properties.street;
+        const parts = [
+            primary,
+            properties.city || properties.locality || properties.district,
+            properties.state,
+            properties.postcode,
+            properties.country
+        ].filter(part => typeof part === "string" && part.trim());
+        const uniqueParts = parts.filter((part, index) =>
+            parts.findIndex(candidate => candidate.toLowerCase() === part.toLowerCase()) === index
+        );
+        if (!uniqueParts.length) return [];
+        return [{
+            latitude: coordinates[1],
+            longitude: coordinates[0],
+            label: uniqueParts.join(", ")
+        }];
+    });
+}
+
 export function parseDirectionsResponse(data) {
     const route = Array.isArray(data?.routes) ? data.routes[0] : null;
     const coordinates = route?.geometry?.coordinates;
@@ -281,7 +355,7 @@ function createOverlay() {
             <label id="vaii-maps-auto-print-label"><input type="checkbox" id="vaii-maps-auto-print"> Automatically print / save PDF after directions</label>
         </div>
         <div class="vaii-maps-search" id="vaii-maps-search">
-            <input id="vaii-maps-destination" type="search" placeholder="Enter a destination" autocomplete="street-address">
+            <input id="vaii-maps-destination" type="search" placeholder="Street address, city, state, or ZIP code" autocomplete="street-address">
             <datalist id="vaii-maps-favorite-suggestions"></datalist>
             <button type="button" id="vaii-maps-route">Get directions</button>
             <button type="button" id="vaii-maps-save-favorite" hidden>☆ Save place</button>
@@ -408,7 +482,11 @@ function createOverlay() {
 function refreshFavoriteSuggestions() {
     favoritePlaces = getFavoritePlaces();
     mapElements.favoriteSuggestions.replaceChildren();
-    favoritePlaces.forEach(place => {
+    const seenLabels = new Set();
+    [...addressSuggestions, ...favoritePlaces].forEach(place => {
+        const normalizedLabel = place.label.toLowerCase();
+        if (seenLabels.has(normalizedLabel)) return;
+        seenLabels.add(normalizedLabel);
         const option = document.createElement("option");
         option.value = place.label;
         mapElements.favoriteSuggestions.append(option);
@@ -427,11 +505,20 @@ function updateFavoriteButton() {
     mapElements.saveFavorite.textContent = isSaved ? "★ Remove favorite" : "☆ Save place";
 }
 
+function cancelAddressSuggestionSearch() {
+    window.clearTimeout(addressSuggestionTimer);
+    addressSuggestionTimer = null;
+    addressSuggestionController?.abort();
+    addressSuggestionController = null;
+    addressSuggestionRequestId++;
+}
+
 function handleDestinationInput() {
     const entered = mapElements.destination.value.trim();
     const matchingFavorite = favoritePlaces.find(place => place.label === entered);
-    if (matchingFavorite) {
-        currentDestination = matchingFavorite;
+    const matchingSuggestion = addressSuggestions.find(place => place.label === entered);
+    if (matchingFavorite || matchingSuggestion) {
+        currentDestination = matchingSuggestion || matchingFavorite;
     } else if (currentDestination &&
         entered !== currentDestination.label &&
         entered !== currentDestination.input &&
@@ -439,6 +526,34 @@ function handleDestinationInput() {
         currentDestination = null;
     }
     updateFavoriteButton();
+
+    cancelAddressSuggestionSearch();
+    const requestId = addressSuggestionRequestId;
+    if (matchingFavorite || matchingSuggestion) return;
+
+    addressSuggestions = [];
+    refreshFavoriteSuggestions();
+    if (entered.length < 3) return;
+
+    addressSuggestionTimer = window.setTimeout(async () => {
+        const controller = new AbortController();
+        addressSuggestionController = controller;
+        try {
+            const suggestions = await searchLocationSuggestions(
+                entered,
+                (url) => fetch(url, { signal: controller.signal })
+            );
+            if (requestId !== addressSuggestionRequestId ||
+                mapElements.destination.value.trim() !== entered) return;
+            addressSuggestions = suggestions;
+            refreshFavoriteSuggestions();
+        } catch (error) {
+            if (error.name === "AbortError" || requestId !== addressSuggestionRequestId) return;
+            setMapStatus(`Address suggestions unavailable: ${error.message}`, true);
+        } finally {
+            if (addressSuggestionController === controller) addressSuggestionController = null;
+        }
+    }, 350);
 }
 
 function toggleFavorite() {
@@ -867,18 +982,7 @@ async function geocodeDestination(query) {
                 : "Selected map location"
         };
     }
-    const url = new URL("https://nominatim.openstreetmap.org/search");
-    url.search = new URLSearchParams({ q: query, format: "jsonv2", limit: "1" });
-    const response = await fetch(url);
-    if (!response.ok) throw new Error("The destination search service is unavailable.");
-    const results = await response.json();
-    const result = Array.isArray(results) ? results[0] : null;
-    const latitude = Number(result?.lat);
-    const longitude = Number(result?.lon);
-    if (!result || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        throw new Error("No matching destination was found.");
-    }
-    return { latitude, longitude, label: result.display_name };
+    return geocodeLocation(query);
 }
 
 function formatRouteDistance(meters) {
@@ -980,6 +1084,8 @@ async function requestDirections() {
 }
 
 export function closeVAiiMaps() {
+    cancelAddressSuggestionSearch();
+    addressSuggestions = [];
     releaseScreenWakeLock();
     contactLocationsRequestId++;
     unsubscribeContactLocations?.();
@@ -994,6 +1100,8 @@ export function closeVAiiMaps() {
 
 export async function openVAiiMaps() {
     if (!overlay) createOverlay();
+    cancelAddressSuggestionSearch();
+    addressSuggestions = [];
     overlay.hidden = false;
     void requestScreenWakeLock();
     mapElements.locate.disabled = true;

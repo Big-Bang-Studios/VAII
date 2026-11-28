@@ -26,7 +26,7 @@ import {
     subscribeToContactLocations
 } from "./chat.js";
 import { configureVAiiSchool, getAssessmentState, handleSchoolAuthState, openVAiiSchool } from "./school.js";
-import { configureMapsContactSharing, openVAiiMaps } from "./maps.js";
+import { configureMapsContactSharing, geocodeLocation, openVAiiMaps } from "./maps.js";
 import { autocorrectNativeCommandQuery, getNativeCommandSuggestions, getNativeCommandSyntaxIssue, normalizeNativeCommand } from "./nativeCommands.js";
 
 const handleSpaceQuery = typeof handleAstronautQuery !== "undefined" ? handleAstronautQuery : function() {};
@@ -2429,13 +2429,22 @@ function renderFullChatLogBubble() {
     output.scrollTop = output.scrollHeight;
 }
 
-function updateDatalist(cities = [], wikiTitles = [], wikitubiaTitles = [], combinedSuggestions = []) {
+function updateDatalist(cities = [], wikiTitles = [], wikitubiaTitles = [], combinedSuggestions = [], addressPlaces = []) {
     if (!datalist) return;
     datalist.innerHTML = "";
     
     combinedSuggestions.forEach(item => {
         const option = document.createElement('option');
         option.value = item;
+        datalist.appendChild(option);
+    });
+
+    addressPlaces.forEach(location => {
+        const option = document.createElement('option');
+        option.value = location.label;
+        option.setAttribute('data-lat', location.latitude);
+        option.setAttribute('data-lon', location.longitude);
+        option.setAttribute('data-tz', 'auto');
         datalist.appendChild(option);
     });
 
@@ -5139,28 +5148,22 @@ function runInfoExecution(query) {
     }
 
     if (query.includes(",")) {
-        let basePart = query.split(',')[0].trim();
-        fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(basePart)}&count=5&language=en&format=json`)
-            .then(res => res.json())
-            .then(geoData => {
-                if (geoData.results && geoData.results.length > 0) {
-                    const secondary = query.split(',')[1].toLowerCase().trim();
-                    const matched = geoData.results.find(l => 
-                        (l.admin1 && l.admin1.toLowerCase().includes(secondary)) || 
-                        (l.country && l.country.toLowerCase().includes(secondary))
-                    ) || geoData.results[0];
-
-                    let formattedName = `${matched.name}`;
-                    if (matched.admin1 && matched.admin1 !== matched.name) formattedName += `, ${matched.admin1}`;
-                    if (matched.country) formattedName += ` (${matched.country})`;
-
-                    renderUnifiedLocationCard(matched.latitude, matched.longitude, matched.timezone || 'auto', formattedName, greetingHTML);
-                } else {
-                    proceedWithWikiPipeline(query);
-                }
+        geocodeLocation(query)
+            .then(location => {
+                renderUnifiedLocationCard(
+                    location.latitude,
+                    location.longitude,
+                    "auto",
+                    location.label,
+                    greetingHTML
+                );
             })
-            .catch(() => {
-                proceedWithWikiPipeline(query);
+            .catch(error => {
+                console.error("Full address geocoding failed:", error);
+                handleVaiiDataOutput(
+                    "Location search failed.",
+                    `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ffc107; text-align: left;">${escapeHtml(error.message)}</div>`
+                );
             });
         return;
     }
@@ -6176,14 +6179,28 @@ hubInput?.addEventListener('input', () => {
     let searchUrlQuery = trimmedQuery.replace(/map of |show map |weather in |time in |sunset in |sunset |sunrise in |sunrise |solar |reserve |reservation |tickets |ticket |stream |watch |play |yt |youtube |repo |github /i, "").trim();
     searchUrlQuery = searchUrlQuery.replace(/order me a |order a |order some |order | near me|find /i, "").trim();
     let baseGeoSearch = searchUrlQuery.split(',')[0].trim();
+    const isFullAddressSearch = searchUrlQuery.includes(",") ||
+        /\b\d{5}(?:-\d{4})?\b/.test(searchUrlQuery) ||
+        /^\d+\s+\S+/.test(searchUrlQuery);
 
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
         searchAbortController = new AbortController();
         const signal = searchAbortController.signal;
 
-        const geoFetch = fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(baseGeoSearch)}&count=5&language=en&format=json`, { signal })
+        const geoFetch = isFullAddressSearch
+            ? Promise.resolve([])
+            : fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(baseGeoSearch)}&count=5&language=en&format=json`, { signal })
             .then(res => res.json()).then(data => data.results || []).catch(() => []);
+        const addressFetch = isFullAddressSearch
+            ? searchLocationSuggestions(searchUrlQuery, url => fetch(url, { signal }))
+                .catch(error => {
+                    if (error.name !== "AbortError") {
+                        console.error("Address autocomplete failed:", error);
+                    }
+                    return [];
+                })
+            : Promise.resolve([]);
         const wikiFetch = fetch(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(searchUrlQuery)}&utf8=&format=json&origin=*`, { signal })
             .then(res => res.json()).then(data => data.query?.search?.map(item => item.title) || []).catch(() => []);
         const wikitubiaFetch = fetch(`https://youtube.fandom.com/api.php?action=query&list=search&srsearch=${encodeURIComponent(searchUrlQuery)}&utf8=&format=json&origin=*`, { signal })
@@ -6223,9 +6240,9 @@ hubInput?.addEventListener('input', () => {
             }
         }
 
-        Promise.all([geoFetch, wikiFetch, wikitubiaFetch, omdbSuggestionsFetch, itunesSuggestionsFetch, gnewsSuggestionsFetch]).then(([cities, wikiTitles, wikitubiaTitles, omdbTitles, itunesTitles, gnewsTitles]) => {
+        Promise.all([geoFetch, addressFetch, wikiFetch, wikitubiaFetch, omdbSuggestionsFetch, itunesSuggestionsFetch, gnewsSuggestionsFetch]).then(([cities, addressPlaces, wikiTitles, wikitubiaTitles, omdbTitles, itunesTitles, gnewsTitles]) => {
             let combinedCustom = [...customSuggestions, ...omdbTitles, ...itunesTitles, ...gnewsTitles];
-            updateDatalist(cities, wikiTitles, wikitubiaTitles, combinedCustom);
+            updateDatalist(cities, wikiTitles, wikitubiaTitles, combinedCustom, addressPlaces);
         }).catch(() => {});
     }, 300);
 });

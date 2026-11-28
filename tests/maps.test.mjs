@@ -7,12 +7,14 @@ const mapsSource = await readFile(fileURLToPath(new URL("../maps.js", import.met
 const {
     buildDirectionsUrl,
     canPrintRoute,
+    geocodeLocation,
     getFavoritePlaces,
     getMapsPreferences,
     getPreciseLocation,
     isDeveloperModeEnabled,
     parseDirectionsResponse,
     removeFavoritePlace,
+    searchLocationSuggestions,
     saveFavoritePlace,
     saveMapsPreferences,
     supportsScreenWakeLock
@@ -117,6 +119,87 @@ test("directions use OpenStreetMap walking and driving routers", () => {
     assert.match(driving, /steps=true/);
     assert.throws(() => buildDirectionsUrl("cycling", start, destination), /walking or driving/);
     assert.throws(() => buildDirectionsUrl("driving", { ...start, longitude: 181 }, destination), /coordinates/);
+});
+
+test("full pasted addresses are geocoded as one query, including city, state, and ZIP", async () => {
+    let requestedUrl;
+    const location = await geocodeLocation(
+        "123 Main Street, Springfield, Illinois 62704",
+        async url => {
+            requestedUrl = new URL(url);
+            return {
+                ok: true,
+                async json() {
+                    return [{
+                        lat: "39.7817",
+                        lon: "-89.6501",
+                        display_name: "123 Main Street, Springfield, Illinois, 62704, USA"
+                    }];
+                }
+            };
+        }
+    );
+
+    assert.equal(requestedUrl.searchParams.get("q"), "123 Main Street, Springfield, Illinois 62704");
+    assert.deepEqual(location, {
+        latitude: 39.7817,
+        longitude: -89.6501,
+        label: "123 Main Street, Springfield, Illinois, 62704, USA"
+    });
+});
+
+test("full address geocoding does not silently select a different location", async () => {
+    await assert.rejects(
+        geocodeLocation("Springfield, Illinois, 62704", async () => ({
+            ok: true,
+            async json() { return []; }
+        })),
+        /Include the city, state, and ZIP code/
+    );
+});
+
+test("address suggestions search the entire typed query and include ZIP context", async () => {
+    let requestedUrl;
+    const suggestions = await searchLocationSuggestions(
+        "123 Main Street, Springfield, Illinois 62704",
+        async url => {
+            requestedUrl = new URL(url);
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        features: [{
+                            geometry: { coordinates: [-89.6501, 39.7817] },
+                            properties: {
+                                housenumber: "123",
+                                street: "Main Street",
+                                city: "Springfield",
+                                state: "Illinois",
+                                postcode: "62704",
+                                country: "United States"
+                            }
+                        }]
+                    };
+                }
+            };
+        }
+    );
+
+    assert.equal(requestedUrl.searchParams.get("q"), "123 Main Street, Springfield, Illinois 62704");
+    assert.deepEqual(suggestions, [{
+        latitude: 39.7817,
+        longitude: -89.6501,
+        label: "123 Main Street, Springfield, Illinois, 62704, United States"
+    }]);
+});
+
+test("address suggestions wait for at least three characters", async () => {
+    let fetchCalled = false;
+    assert.deepEqual(await searchLocationSuggestions("NY", async () => {
+        fetchCalled = true;
+        throw new Error("Should not fetch.");
+    }), []);
+    assert.equal(fetchCalled, false);
 });
 
 test("route responses expose geometry and readable turn steps", () => {
