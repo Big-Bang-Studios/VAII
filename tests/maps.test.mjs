@@ -248,6 +248,69 @@ test("ambiguous street numbers prefer the result nearest to the current location
     assert.equal(location.label, "948 Benjamin Avenue, San Francisco, California, 94103");
 });
 
+test("nearby street searches ignore remote house-number matches and snap to the local road", async () => {
+    const requests = [];
+    const location = await geocodeLocation(
+        "948 Benjamin",
+        async url => {
+            requests.push(url);
+            if (url.hostname === "photon.komoot.io") {
+                return {
+                    ok: true,
+                    async json() {
+                        return {
+                            features: [{
+                                geometry: { coordinates: [-80.608332, 43.497632] },
+                                properties: {
+                                    housenumber: "948",
+                                    street: "Benjamin Road",
+                                    city: "Woolwich",
+                                    state: "Ontario",
+                                    country: "Canada"
+                                }
+                            }]
+                        };
+                    }
+                };
+            }
+            assert.equal(url.hostname, "nominatim.openstreetmap.org");
+            assert.equal(url.searchParams.get("bounded"), "1");
+            assert.ok(url.searchParams.has("viewbox"));
+            return {
+                ok: true,
+                async json() {
+                    return [
+                        {
+                            lat: "28.3164817",
+                            lon: "-81.3755439",
+                            display_name: "Benjamin Drive, Kissimmee, Florida",
+                            geojson: {
+                                type: "LineString",
+                                coordinates: [[-81.376, 28.316], [-81.375, 28.317]]
+                            }
+                        },
+                        {
+                            lat: "28.2241896",
+                            lon: "-81.5751409",
+                            display_name: "Benjamin Trail, Loughman, Florida",
+                            geojson: {
+                                type: "LineString",
+                                coordinates: [[-81.576, 28.224], [-81.575, 28.2241], [-81.574, 28.2242]]
+                            }
+                        }
+                    ];
+                }
+            };
+        },
+        { latitude: 28.2241, longitude: -81.5754 }
+    );
+
+    assert.equal(requests.length, 2);
+    assert.equal(location.label, "Benjamin Trail, Loughman, Florida");
+    assert.ok(Math.abs(location.latitude - 28.2241) < 0.0001);
+    assert.ok(Math.abs(location.longitude - -81.5754) < 0.0001);
+});
+
 test("full city and ZIP details take priority over proximity", async () => {
     const location = await geocodeLocation(
         "948 Benjamin Street, New York, NY 10001",
