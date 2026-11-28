@@ -455,7 +455,7 @@ test("location-sharing requests are encrypted chat cards and reject malformed co
     );
 });
 
-test("chat image messages reject unsupported types and oversized files", async () => {
+test("chat image messages reject unsupported types and files above the safe image cap", async () => {
     const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
     await assert.rejects(
         encryptChatImage({ type: "image/svg+xml", size: 1, arrayBuffer: async () => new ArrayBuffer(1) }, "", key),
@@ -463,8 +463,20 @@ test("chat image messages reject unsupported types and oversized files", async (
     );
     await assert.rejects(
         encryptChatImage({ type: "image/png", size: 512 * 1024 + 1, arrayBuffer: async () => new ArrayBuffer(1) }, "", key),
-        /500 KB/
+        /512 KB/
     );
+});
+
+test("maximum-size chat images remain below Firestore's ciphertext field limit", async () => {
+    const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
+    const size = 512 * 1024;
+    const file = new Blob([new Uint8Array(size)], { type: "image/webp" });
+    Object.defineProperty(file, "name", { value: "\u0001".repeat(255) });
+    const encrypted = await encryptChatImage(file, "\u0001".repeat(500), key);
+
+    assert.ok(encrypted.ciphertext.length <= 950_000);
+    const plaintext = await decryptChatMessage(encrypted.ciphertext, encrypted.iv, key);
+    assert.equal(parseChatMessageContent(plaintext).data.length, Math.ceil(size / 3) * 4);
 });
 
 test("large chat images are converted to the highest WebP quality that fits below the upload cap", async () => {
@@ -493,12 +505,14 @@ test("large chat images are converted to the highest WebP quality that fits belo
     try {
         const smallImage = new Blob([new Uint8Array(100)], { type: "image/png" });
         assert.strictEqual(await optimizeChatImage(smallImage), smallImage);
+        const imageAboveOldLimit = new Blob([new Uint8Array(505_000)], { type: "image/png" });
+        assert.strictEqual(await optimizeChatImage(imageAboveOldLimit), imageAboveOldLimit);
 
         const source = new Blob([new Uint8Array(2_000_000)], { type: "image/jpeg" });
         Object.defineProperty(source, "name", { value: "photo.jpg" });
         const resized = await optimizeChatImage(source);
 
-        assert.ok(resized.size < 500_000);
+        assert.ok(resized.size < 512_000);
         assert.equal(resized.type, "image/webp");
         assert.equal(resized.name, "photo.webp");
     } finally {

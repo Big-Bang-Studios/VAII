@@ -4,9 +4,9 @@ const CONTACTS_KEY = "vaii_chat_contacts_v2";
 const CHAT_KEYS_KEY = "vaii_chat_e2ee_keys_v1";
 const PENDING_INVITES_KEY = "vaii_chat_e2ee_invites_v1";
 const FIRESTORE_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-firestore.js`;
-const MAX_CHAT_IMAGE_BYTES = 500 * 1024;
-const CHAT_IMAGE_TARGET_BYTES = 500_000 - 1024;
-const MAX_CHAT_PAYLOAD_BYTES = Math.ceil(MAX_CHAT_IMAGE_BYTES / 3) * 4 + 8192;
+const MAX_CHAT_IMAGE_BYTES = 512 * 1024;
+const CHAT_IMAGE_TARGET_BYTES = 512_000 - 1024;
+const MAX_CHAT_PAYLOAD_BYTES = 710_000;
 const CHAT_IMAGE_PREFIX = "VAII_CHAT_IMAGE_V1:";
 const LOCATION_SHARE_REQUEST_PREFIX = "VAII_LOCATION_SHARE_REQUEST_V1:";
 const LOCATION_SHARE_DURATION_MS = 15 * 60 * 1000;
@@ -339,7 +339,7 @@ export async function optimizeChatImage(file) {
         bitmap.close();
     }
 
-    throw new Error("This image could not be resized below 500 KB. Try a smaller image.");
+    throw new Error("This image could not be resized below 512 KB. Try a smaller image.");
 }
 
 export async function encryptChatImage(file, caption, key) {
@@ -351,11 +351,11 @@ export async function encryptChatImage(file, caption, key) {
         throw new Error("Image captions must be no longer than 500 characters.");
     }
     if (file.size > MAX_CHAT_IMAGE_BYTES) {
-        throw new Error("Images must be 500 KB or smaller.");
+        throw new Error("Images must be 512 KB or smaller.");
     }
     const imageBytes = new Uint8Array(await file.arrayBuffer());
     if (!imageBytes.length || imageBytes.length > MAX_CHAT_IMAGE_BYTES) {
-        throw new Error("Images must be between 1 byte and 500 KB.");
+        throw new Error("Images must be between 1 byte and 512 KB.");
     }
     const payload = CHAT_IMAGE_PREFIX + JSON.stringify({
         mimeType: file.type,
@@ -1663,7 +1663,7 @@ function createChatOverlay() {
         elements.send.disabled = true;
         elements.imageInput.disabled = true;
         elements.imageButton.disabled = true;
-        setStatus(file.size > CHAT_IMAGE_TARGET_BYTES ? "Resizing image to fit the 500 KB chat limit…" : "Preparing image…");
+        setStatus(file.size > CHAT_IMAGE_TARGET_BYTES ? "Resizing image to fit the 512 KB chat limit…" : "Preparing image…");
         try {
             selectedImageFile = await optimizeChatImage(file);
             if (selectedImageFile !== file) {
