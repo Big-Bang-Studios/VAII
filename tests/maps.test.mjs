@@ -148,6 +148,39 @@ test("full pasted addresses are geocoded as one query, including city, state, an
     });
 });
 
+test("address geocoding retries through the VAII proxy after a browser fetch failure", async () => {
+    const requests = [];
+    const location = await geocodeLocation(
+        "123 Main Street, Springfield, Illinois 62704",
+        async request => {
+            requests.push(request);
+            if (request instanceof URL) throw new TypeError("Failed to fetch");
+            const proxyRequest = new URLSearchParams(request.split("?")[1]);
+            assert.equal(
+                proxyRequest.get("url"),
+                "https://nominatim.openstreetmap.org/search?q=123+Main+Street%2C+Springfield%2C+Illinois+62704&format=jsonv2&limit=1"
+            );
+            return {
+                ok: true,
+                async json() {
+                    return [{
+                        lat: "39.7817",
+                        lon: "-89.6501",
+                        display_name: "123 Main Street, Springfield, Illinois, 62704, USA"
+                    }];
+                }
+            };
+        }
+    );
+
+    assert.equal(requests.length, 2);
+    assert.deepEqual(location, {
+        latitude: 39.7817,
+        longitude: -89.6501,
+        label: "123 Main Street, Springfield, Illinois, 62704, USA"
+    });
+});
+
 test("full address geocoding does not silently select a different location", async () => {
     await assert.rejects(
         geocodeLocation("Springfield, Illinois, 62704", async () => ({

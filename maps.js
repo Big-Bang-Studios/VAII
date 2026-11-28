@@ -156,6 +156,30 @@ export function buildDirectionsUrl(mode, start, destination) {
     return `${service}/${coordinates}?overview=full&geometries=geojson&steps=true`;
 }
 
+async function fetchMapsJson(url, fetchImpl = fetch, serviceName = "Location service") {
+    let directError;
+    try {
+        const response = await fetchImpl(url);
+        if (!response.ok) throw new Error(`${serviceName} returned ${response.status}.`);
+        return await response.json();
+    } catch (error) {
+        directError = error;
+    }
+
+    try {
+        const proxyUrl = `/api/proxy?url=${encodeURIComponent(url.toString())}`;
+        const response = await fetchImpl(proxyUrl);
+        if (!response.ok) throw new Error(`VAII proxy returned ${response.status}.`);
+        return await response.json();
+    } catch (proxyError) {
+        const directMessage = directError instanceof Error ? directError.message : String(directError);
+        const proxyMessage = proxyError instanceof Error ? proxyError.message : String(proxyError);
+        throw new Error(
+            `${serviceName} could not be reached directly (${directMessage}) or through VAII's proxy (${proxyMessage}).`
+        );
+    }
+}
+
 export async function geocodeLocation(query, fetchImpl = fetch) {
     const cleanQuery = typeof query === "string" ? query.trim() : "";
     if (!cleanQuery) throw new Error("Enter a destination to search.");
@@ -166,9 +190,7 @@ export async function geocodeLocation(query, fetchImpl = fetch) {
         format: "jsonv2",
         limit: "1"
     });
-    const response = await fetchImpl(url);
-    if (!response.ok) throw new Error("The destination search service is unavailable.");
-    const results = await response.json();
+    const results = await fetchMapsJson(url, fetchImpl, "The destination search service");
     const result = Array.isArray(results) ? results[0] : null;
     const latitude = Number(result?.lat);
     const longitude = Number(result?.lon);
@@ -1015,9 +1037,9 @@ async function requestDirections() {
         updateFavoriteButton();
         const mode = mapElements.mode.value;
         const url = buildDirectionsUrl(mode, currentLocation, destination);
-        const response = await fetch(url);
-        if (!response.ok) throw new Error("The directions service is unavailable.");
-        const route = parseDirectionsResponse(await response.json());
+        const route = parseDirectionsResponse(
+            await fetchMapsJson(url, fetch, "The directions service")
+        );
         currentRoute = route;
 
         if (destinationMarker) destinationMarker.remove();
