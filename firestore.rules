@@ -25,6 +25,10 @@ service cloud.firestore {
           && request.auth.uid in get(/databases/$(database)/documents/vaii_rooms/$(roomId)).data.participants;
 
         allow create: if request.auth != null
+          && request.resource.data.keys().hasOnly([
+            'senderId', 'senderName', 'ciphertext', 'iv', 'createdAt',
+            'mediaObjectKey', 'mediaIv'
+          ])
           && request.auth.uid in get(/databases/$(database)/documents/vaii_rooms/$(roomId)).data.participants
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.ciphertext is string
@@ -36,7 +40,16 @@ service cloud.firestore {
           && request.resource.data.senderName is string
           && request.resource.data.senderName.size() > 0
           && request.resource.data.senderName.size() <= 30
-          && request.resource.data.createdAt == request.time;
+          && request.resource.data.createdAt == request.time
+          && (!request.resource.data.keys().hasAny(['mediaObjectKey', 'mediaIv'])
+            || (request.resource.data.keys().hasAll(['mediaObjectKey', 'mediaIv'])
+              && request.resource.data.mediaObjectKey is string
+              && request.resource.data.mediaObjectKey.size() <= 512
+              && request.resource.data.mediaObjectKey.matches(
+                '^chat/' + roomId + '/' + request.auth.uid + '/[A-Za-z0-9_-]{32}\\.webp\\.enc$'
+              )
+              && request.resource.data.mediaIv is string
+              && request.resource.data.mediaIv.matches('^[A-Za-z0-9+/]{16}$')));
 
         allow update, delete: if false;
       }

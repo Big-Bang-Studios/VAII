@@ -76,7 +76,7 @@
         <h2>2. Integrated Tools</h2>
         <p>The interface requests standard metrics from the following services to answer queries:</p>
         <ul>
-            <li><strong>Firebase:</strong> For authentication and encrypted contact chat. If you explicitly accept a contact's live-location request, your precise coordinates are temporarily shared with that contact for up to 15 minutes; you can stop sharing sooner. Location requests are encrypted chat messages, while live coordinates are stored separately and access is restricted to the requesting chat participant.</li>
+            <li><strong>Firebase and Backblaze B2:</strong> For authentication and encrypted contact chat. Chat images are encrypted in your browser before their binary data is uploaded to a private B2 bucket; Firestore stores the encrypted message metadata and media pointer. If you explicitly accept a contact's live-location request, your precise coordinates are temporarily shared with that contact for up to 15 minutes; you can stop sharing sooner. Location requests are encrypted chat messages, while live coordinates are stored separately and access is restricted to the requesting chat participant.</li>
             <li><strong>Google Cloud Platform:</strong> For map views and YouTube data summaries.</li>
             <li><strong>OpenStreetMap-based services:</strong> VAII Maps loads map tiles from OpenStreetMap. If you request directions, your current coordinates and destination are sent to public search and routing services to calculate the route.</li>
             <li><strong>Open-Meteo:</strong> For live timezone and weather readings.</li>

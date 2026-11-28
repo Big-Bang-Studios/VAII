@@ -4,10 +4,11 @@ const CONTACTS_KEY = "vaii_chat_contacts_v2";
 const CHAT_KEYS_KEY = "vaii_chat_e2ee_keys_v1";
 const PENDING_INVITES_KEY = "vaii_chat_e2ee_invites_v1";
 const FIRESTORE_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-firestore.js`;
-const MAX_CHAT_IMAGE_BYTES = 512 * 1024;
-const CHAT_IMAGE_TARGET_BYTES = 512_000 - 1024;
+const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
+const CHAT_IMAGE_TARGET_BYTES = MAX_CHAT_IMAGE_BYTES - 1024;
 const MAX_CHAT_PAYLOAD_BYTES = 710_000;
 const CHAT_IMAGE_PREFIX = "VAII_CHAT_IMAGE_V1:";
+const CHAT_MEDIA_PREFIX = "VAII_CHAT_MEDIA_V2:";
 const LOCATION_SHARE_REQUEST_PREFIX = "VAII_LOCATION_SHARE_REQUEST_V1:";
 const LOCATION_SHARE_DURATION_MS = 15 * 60 * 1000;
 const CHAT_IMAGE_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -28,6 +29,8 @@ let activeContact = null;
 let selectedImageFile = null;
 let activeRoomKey = null;
 const activeLocationShares = new Map();
+const chatMediaObjectUrls = new Map();
+let mediaImageObserver = null;
 let activeRoomKeyContactId = null;
 let activeRoomId = null;
 let messageSnapshotSequence = 0;
@@ -279,7 +282,6 @@ export async function optimizeChatImage(file) {
     if (!file || !CHAT_IMAGE_TYPES.has(file.type) || file.size < 1) {
         throw new Error("Choose a JPEG, PNG, GIF, or WebP image.");
     }
-    if (file.size <= CHAT_IMAGE_TARGET_BYTES) return file;
     if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
         throw new Error("This browser cannot resize large chat images.");
     }
@@ -290,6 +292,8 @@ export async function optimizeChatImage(file) {
         const context = canvas.getContext("2d");
         if (!context) throw new Error("The browser could not prepare this image for resizing.");
 
+        const baseName = typeof file.name === "string" ? file.name : "Image";
+        const optimizedName = `${baseName.replace(/\.[^.]+$/, "") || "image"}.webp`;
         let width = bitmap.width;
         let height = bitmap.height;
         const maxQuality = 1;
@@ -302,7 +306,7 @@ export async function optimizeChatImage(file) {
 
             const highestQualityBlob = await canvasToBlob(canvas, maxQuality);
             if (highestQualityBlob.size <= CHAT_IMAGE_TARGET_BYTES) {
-                return new File([highestQualityBlob], `${file.name.replace(/\.[^.]+$/, "") || "image"}.webp`, {
+                return new File([highestQualityBlob], optimizedName, {
                     type: "image/webp",
                     lastModified: file.lastModified
                 });
@@ -322,7 +326,7 @@ export async function optimizeChatImage(file) {
                 }
             }
             if (bestBlob) {
-                return new File([bestBlob], `${file.name.replace(/\.[^.]+$/, "") || "image"}.webp`, {
+                return new File([bestBlob], optimizedName, {
                     type: "image/webp",
                     lastModified: file.lastModified
                 });
@@ -339,31 +343,121 @@ export async function optimizeChatImage(file) {
         bitmap.close();
     }
 
-    throw new Error("This image could not be resized below 512 KB. Try a smaller image.");
+    throw new Error("This image could not be resized below 5 MB. Try a smaller image.");
 }
 
 export async function encryptChatImage(file, caption, key) {
-    if (!file || typeof file.arrayBuffer !== "function" || !CHAT_IMAGE_TYPES.has(file.type)) {
-        throw new Error("Choose a JPEG, PNG, GIF, or WebP image.");
+    if (!file || typeof file.arrayBuffer !== "function" || file.type !== "image/webp") {
+        throw new Error("Choose a WebP image prepared by the chat image optimizer.");
     }
     const normalizedCaption = String(caption ?? "").trim();
     if (normalizedCaption.length > 500) {
         throw new Error("Image captions must be no longer than 500 characters.");
     }
     if (file.size > MAX_CHAT_IMAGE_BYTES) {
-        throw new Error("Images must be 512 KB or smaller.");
+        throw new Error("Images must be 5 MB or smaller.");
     }
     const imageBytes = new Uint8Array(await file.arrayBuffer());
     if (!imageBytes.length || imageBytes.length > MAX_CHAT_IMAGE_BYTES) {
-        throw new Error("Images must be between 1 byte and 512 KB.");
+        throw new Error("Images must be between 1 byte and 5 MB.");
     }
-    const payload = CHAT_IMAGE_PREFIX + JSON.stringify({
-        mimeType: file.type,
+    const cryptoApi = getWebCrypto();
+    const mediaIv = cryptoApi.getRandomValues(new Uint8Array(12));
+    const encryptedMedia = await cryptoApi.subtle.encrypt(
+        { name: "AES-GCM", iv: mediaIv },
+        key,
+        imageBytes
+    );
+    const metadata = await encryptChatPayload(CHAT_MEDIA_PREFIX + JSON.stringify({
+        mimeType: "image/webp",
         name: String(file.name || "Image").slice(0, 255),
-        data: bytesToBase64(imageBytes),
         caption: normalizedCaption
+    }), key);
+    return {
+        ...metadata,
+        mediaBytes: new Uint8Array(encryptedMedia),
+        mediaIv: bytesToBase64(mediaIv)
+    };
+}
+
+export async function decryptChatImageBytes(encryptedBytes, mediaIv, key) {
+    if (!(encryptedBytes instanceof Uint8Array) ||
+        encryptedBytes.length < 17 || encryptedBytes.length > MAX_CHAT_IMAGE_BYTES + 16) {
+        throw new Error("Invalid encrypted chat image.");
+    }
+    const ivBytes = base64ToBytes(mediaIv);
+    if (ivBytes.length !== 12) throw new Error("Invalid encrypted chat image IV.");
+    const imageBytes = await getWebCrypto().subtle.decrypt(
+        { name: "AES-GCM", iv: ivBytes },
+        key,
+        encryptedBytes
+    );
+    if (!imageBytes.byteLength || imageBytes.byteLength > MAX_CHAT_IMAGE_BYTES) {
+        throw new Error("Decrypted chat image exceeds the 5 MB limit.");
+    }
+    return new Uint8Array(imageBytes);
+}
+
+async function requestChatMediaUrl(action, roomId, objectKey, size) {
+    const user = await getAuthenticatedUser();
+    const idToken = await user.getIdToken();
+    const response = await fetch("/api/media", {
+        method: "POST",
+        headers: {
+            "Authorization": `Bearer ${idToken}`,
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ action, roomId, objectKey, size })
     });
-    return encryptChatPayload(payload, key);
+    const result = await response.json();
+    if (!response.ok || typeof result.url !== "string") {
+        throw new Error(result.error || "Could not authorize chat media access.");
+    }
+    return result.url;
+}
+
+async function uploadChatMedia(mediaBytes, roomId, userId) {
+    const objectId = bytesToBase64Url(getWebCrypto().getRandomValues(new Uint8Array(24)));
+    const objectKey = `chat/${roomId}/${userId}/${objectId}.webp.enc`;
+    const url = await requestChatMediaUrl("put", roomId, objectKey, mediaBytes.byteLength);
+    const response = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: mediaBytes
+    });
+    if (!response.ok) throw new Error(`Encrypted image upload failed (${response.status}).`);
+    return objectKey;
+}
+
+async function loadChatMediaImage(message, content, key, roomId) {
+    if (typeof message.mediaObjectKey !== "string" ||
+        typeof message.mediaIv !== "string") {
+        throw new Error("Encrypted chat image is missing its storage pointer.");
+    }
+    let imagePromise = chatMediaObjectUrls.get(message.mediaObjectKey);
+    if (!imagePromise) {
+        imagePromise = (async () => {
+            const url = await requestChatMediaUrl("get", roomId, message.mediaObjectKey);
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`Encrypted image download failed (${response.status}).`);
+            const contentLength = Number(response.headers.get("content-length"));
+            if (Number.isFinite(contentLength) && contentLength > MAX_CHAT_IMAGE_BYTES + 16) {
+                throw new Error("Encrypted chat image exceeds the 5 MB limit.");
+            }
+            const encryptedBytes = new Uint8Array(await response.arrayBuffer());
+            const imageBytes = await decryptChatImageBytes(encryptedBytes, message.mediaIv, key);
+            return URL.createObjectURL(new Blob([imageBytes], { type: content.mimeType }));
+        })();
+        chatMediaObjectUrls.set(message.mediaObjectKey, imagePromise);
+    }
+    try {
+        return { ...content, type: "image", objectUrl: await imagePromise };
+    } catch (error) {
+        if (chatMediaObjectUrls.get(message.mediaObjectKey) === imagePromise) {
+            chatMediaObjectUrls.delete(message.mediaObjectKey);
+        }
+        throw error;
+    }
 }
 
 export async function decryptChatMessage(ciphertext, iv, key) {
@@ -388,6 +482,20 @@ export function parseChatMessageContent(content) {
         }
         if (!request || request.version !== 1) throw new Error("Invalid location-sharing request.");
         return { type: "locationShareRequest" };
+    }
+    if (typeof content === "string" && content.startsWith(CHAT_MEDIA_PREFIX)) {
+        let image;
+        try {
+            image = JSON.parse(content.slice(CHAT_MEDIA_PREFIX.length));
+        } catch {
+            throw new Error("Invalid encrypted chat image.");
+        }
+        if (!image || image.mimeType !== "image/webp" ||
+            typeof image.name !== "string" || image.name.length > 255 ||
+            typeof image.caption !== "string" || image.caption.length > 500) {
+            throw new Error("Invalid encrypted chat image.");
+        }
+        return { type: "mediaImage", mimeType: image.mimeType, name: image.name, caption: image.caption };
     }
     if (typeof content !== "string" || !content.startsWith(CHAT_IMAGE_PREFIX)) {
         return { type: "text", text: typeof content === "string" ? content : "" };
@@ -415,7 +523,7 @@ export function parseChatMessageContent(content) {
     return { type: "image", mimeType: image.mimeType, name: image.name, data: image.data, caption: image.caption };
 }
 
-export function createChatMessage(senderId, senderName, ciphertext, iv, createdAt) {
+export function createChatMessage(senderId, senderName, ciphertext, iv, createdAt, media = null) {
     const normalizedName = typeof senderName === "string" ? senderName.trim().slice(0, 30) : "";
     let validCiphertext = false;
     let validIv = false;
@@ -428,7 +536,21 @@ export function createChatMessage(senderId, senderName, ciphertext, iv, createdA
     if (!isValidUserId(senderId) || !normalizedName || !validCiphertext || !validIv) {
         throw new Error("Message must include a valid sender, display name, ciphertext, and AES-GCM IV.");
     }
-    return { senderId, senderName: normalizedName, ciphertext, iv, createdAt };
+    const message = { senderId, senderName: normalizedName, ciphertext, iv, createdAt };
+    if (media !== null) {
+        const keyParts = typeof media?.objectKey === "string" ? media.objectKey.split("/") : [];
+        if (!media || typeof media.objectKey !== "string" ||
+            keyParts.length !== 4 || keyParts[0] !== "chat" ||
+            !/^[A-Za-z0-9_-]{1,128}_[A-Za-z0-9_-]{1,128}$/.test(keyParts[1]) ||
+            keyParts[2] !== senderId ||
+            !/^[A-Za-z0-9_-]{32}\.webp\.enc$/.test(keyParts[3]) ||
+            typeof media.iv !== "string" || !/^[A-Za-z0-9+/]{16}$/.test(media.iv)) {
+            throw new Error("Image messages must include a valid encrypted media key and IV.");
+        }
+        message.mediaObjectKey = media.objectKey;
+        message.mediaIv = media.iv;
+    }
+    return message;
 }
 
 function readStoredSecretMap(storageKey) {
@@ -934,9 +1056,30 @@ function renderContacts() {
     });
 }
 
-function renderMessages(messages) {
+function clearRenderedMessages() {
+    mediaImageObserver?.disconnect();
+    mediaImageObserver = null;
     elements.messages.replaceChildren();
+}
 
+function releaseChatMediaUrls() {
+    chatMediaObjectUrls.forEach(imagePromise => {
+        imagePromise.then(url => URL.revokeObjectURL(url), () => {});
+    });
+    chatMediaObjectUrls.clear();
+}
+
+function renderMessages(messages) {
+    clearRenderedMessages();
+    if (typeof IntersectionObserver === "function") {
+        mediaImageObserver = new IntersectionObserver(entries => {
+            entries.forEach(entry => {
+                if (!entry.isIntersecting) return;
+                mediaImageObserver?.unobserve(entry.target);
+                entry.target.loadMediaImage?.();
+            });
+        }, { root: elements.messages, rootMargin: "400px" });
+    }
     if (messages.length === 0) {
         const empty = document.createElement("p");
         empty.className = "vaii-chat-empty";
@@ -966,12 +1109,32 @@ function renderMessages(messages) {
 
             item.append(heading);
             const content = message.content || { type: "text", text: message.text };
-            if (content.type === "image") {
+            if (content.type === "image" || content.type === "mediaImage") {
                 const image = document.createElement("img");
                 image.className = "vaii-chat-image";
-                image.src = `data:${content.mimeType};base64,${content.data}`;
                 image.alt = content.name || "Shared image";
                 image.loading = "lazy";
+                if (content.type === "image") {
+                    image.src = `data:${content.mimeType};base64,${content.data}`;
+                } else {
+                    image.loadMediaImage = async () => {
+                        try {
+                            const loaded = await loadChatMediaImage(
+                                message,
+                                content,
+                                activeRoomKey,
+                                activeRoomId
+                            );
+                            if (image.isConnected) image.src = loaded.objectUrl;
+                        } catch (error) {
+                            image.alt = "Could not load encrypted image";
+                            image.title = error.message;
+                            if (image.isConnected) setStatus(`Could not load image: ${error.message}`, true);
+                        }
+                    };
+                    if (mediaImageObserver) mediaImageObserver.observe(image);
+                    else image.loadMediaImage();
+                }
                 item.append(image);
                 if (content.caption) {
                     const caption = document.createElement("p");
@@ -1038,6 +1201,8 @@ function closeContactChat() {
     activeRoomId = null;
     messageSnapshotSequence++;
     clearSelectedImage();
+    releaseChatMediaUrls();
+    clearRenderedMessages();
     elements.encryptionNotice.hidden = true;
     elements.stopLocationShare.hidden = true;
     overlay.hidden = true;
@@ -1064,9 +1229,10 @@ function endActiveRoomLocally(message) {
     activeRoomKey = null;
     activeRoomKeyContactId = null;
     activeRoomId = null;
+    releaseChatMediaUrls();
     messageSnapshotSequence++;
     elements.encryptionNotice.hidden = true;
-    elements.messages.replaceChildren();
+    clearRenderedMessages();
     elements.composer.disabled = true;
     elements.imageInput.disabled = true;
     elements.imageButton.disabled = true;
@@ -1192,6 +1358,7 @@ async function selectContact(contact) {
     activeRoomKey = null;
     activeRoomKeyContactId = null;
     activeRoomId = null;
+    releaseChatMediaUrls();
     elements.endRoom.disabled = true;
     messageSnapshotSequence++;
     activeContact = contact;
@@ -1199,7 +1366,7 @@ async function selectContact(contact) {
     elements.contactName.textContent = getContactDisplayName(contact);
     elements.contactId.textContent = contact.id;
     elements.encryptionNotice.hidden = true;
-    elements.messages.replaceChildren();
+    clearRenderedMessages();
     elements.composer.disabled = true;
     elements.imageInput.disabled = true;
     elements.imageButton.disabled = true;
@@ -1251,12 +1418,10 @@ async function selectContact(contact) {
                 const encryptedMessages = snapshot.docs.map(document => document.data());
                 Promise.all(encryptedMessages.map(async message => {
                     try {
-                        return {
-                            ...message,
-                            content: parseChatMessageContent(
-                                await decryptChatMessage(message.ciphertext, message.iv, currentKey)
-                            )
-                        };
+                        const content = parseChatMessageContent(
+                            await decryptChatMessage(message.ciphertext, message.iv, currentKey)
+                        );
+                        return { ...message, content };
                     } catch {
                         return { ...message, content: { type: "text", text: "[Decryption error]" } };
                     }
@@ -1264,7 +1429,9 @@ async function selectContact(contact) {
                     if (overlay.hidden ||
                         activeContact?.id !== contact.id ||
                         activeRoomKey !== currentKey ||
-                        messageSnapshotSequence !== sequence) return;
+                        messageSnapshotSequence !== sequence) {
+                        return;
+                    }
                     renderMessages(messages);
                     const latestPeerMessage = [...encryptedMessages].reverse()
                         .find(message => message.senderId === contact.id && message.senderName);
@@ -1367,15 +1534,22 @@ async function sendMessage() {
             [user.uid]: getDisplayName(),
             [contact.id]: contact.name
         }, inviteKey.inviteId);
-        const encrypted = image
-            ? await encryptChatImage(image, text, key)
-            : await encryptChatMessage(text, key);
+        let encrypted;
+        let media = null;
+        if (image) {
+            encrypted = await encryptChatImage(image, text, key);
+            const objectKey = await uploadChatMedia(encrypted.mediaBytes, roomId, user.uid);
+            media = { objectKey, iv: encrypted.mediaIv };
+        } else {
+            encrypted = await encryptChatMessage(text, key);
+        }
         const message = createChatMessage(
             user.uid,
             getDisplayName(),
             encrypted.ciphertext,
             encrypted.iv,
-            firebase.serverTimestamp()
+            firebase.serverTimestamp(),
+            media
         );
         await firebase.addDoc(
             firebase.collection(firebase.db, "vaii_rooms", roomId, "messages"),
@@ -1771,7 +1945,8 @@ export function openContactChat(contactId = "", contactName = "", inviteMaterial
         elements.imageButton.disabled = true;
         elements.send.disabled = true;
         elements.endRoom.disabled = true;
-        elements.messages.replaceChildren();
+        releaseChatMediaUrls();
+        clearRenderedMessages();
         const empty = document.createElement("p");
         empty.className = "vaii-chat-empty";
         empty.textContent = "Add a contact to start a conversation.";
