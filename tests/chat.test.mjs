@@ -417,15 +417,15 @@ test("message encryption rejects empty or overlong plaintext and malformed key m
 test("chat image messages are encrypted and parsed without changing legacy text messages", async () => {
     const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
     const imageBytes = Uint8Array.from([1, 2, 3, 4]);
-    const file = new Blob([imageBytes], { type: "image/webp" });
-    Object.defineProperty(file, "name", { value: "math.webp" });
+    const file = new Blob([imageBytes], { type: "image/png" });
+    Object.defineProperty(file, "name", { value: "math.png" });
     const encrypted = await encryptChatImage(file, "My work", key);
     const plaintext = await decryptChatMessage(encrypted.ciphertext, encrypted.iv, key);
 
     assert.deepEqual(parseChatMessageContent(plaintext), {
         type: "mediaImage",
-        mimeType: "image/webp",
-        name: "math.webp",
+        mimeType: "image/png",
+        name: "math.png",
         caption: "My work"
     });
     assert.deepEqual(
@@ -481,7 +481,7 @@ test("location-sharing requests are encrypted chat cards and reject malformed co
     );
 });
 
-test("chat image messages reject non-WebP data and files above 5 MiB", async () => {
+test("chat image messages reject unsupported types and files above 5 MiB", async () => {
     const key = await deriveChatRoomKey(inviteSecret, "uid-a", "uid-b");
     await assert.rejects(
         encryptChatImage({ type: "image/svg+xml", size: 1, arrayBuffer: async () => new ArrayBuffer(1) }, "", key),
@@ -521,14 +521,20 @@ test("5 MiB chat images are encrypted as binary and messages store only a B2 poi
     assert.equal(Object.hasOwn(message, "mediaBytes"), false);
 });
 
-test("large chat images are converted to the highest WebP quality that fits below the upload cap", async () => {
+test("chat images up to 5 MiB stay unchanged and oversized images retain high-resolution WebP", async () => {
     const originalDocument = globalThis.document;
     const originalCreateImageBitmap = globalThis.createImageBitmap;
-    globalThis.createImageBitmap = async () => ({
-        width: 2000,
-        height: 1500,
-        close() {}
-    });
+    let bitmapCalls = 0;
+    const renderedDimensions = [];
+    const renderedQualities = [];
+    globalThis.createImageBitmap = async () => {
+        bitmapCalls++;
+        return {
+            width: 6000,
+            height: 3000,
+            close() {}
+        };
+    };
     globalThis.document = {
         createElement() {
             const canvas = {
@@ -536,7 +542,9 @@ test("large chat images are converted to the highest WebP quality that fits belo
                 height: 0,
                 getContext: () => ({ drawImage() {} }),
                 toBlob(callback, _type, quality) {
-                    const byteCount = Math.ceil(canvas.width * canvas.height * quality * 3);
+                    renderedDimensions.push([canvas.width, canvas.height]);
+                    renderedQualities.push(quality);
+                    const byteCount = Math.ceil(canvas.width * canvas.height * quality * 0.8);
                     callback(new Blob([new Uint8Array(byteCount)], { type: "image/webp" }));
                 }
             };
@@ -547,19 +555,22 @@ test("large chat images are converted to the highest WebP quality that fits belo
     try {
         const smallImage = new Blob([new Uint8Array(100)], { type: "image/png" });
         const optimizedSmall = await optimizeChatImage(smallImage);
-        assert.notStrictEqual(optimizedSmall, smallImage);
-        assert.equal(optimizedSmall.type, "image/webp");
+        assert.strictEqual(optimizedSmall, smallImage);
         const imageAboveOldLimit = new Blob([new Uint8Array(505_000)], { type: "image/png" });
-        assert.equal((await optimizeChatImage(imageAboveOldLimit)).type, "image/webp");
+        assert.strictEqual(await optimizeChatImage(imageAboveOldLimit), imageAboveOldLimit);
+        assert.equal(bitmapCalls, 0);
 
-        const source = new Blob([new Uint8Array(2_000_000)], { type: "image/jpeg" });
+        const source = new Blob([new Uint8Array(6 * 1024 * 1024)], { type: "image/jpeg" });
         Object.defineProperty(source, "name", { value: "photo.jpg" });
-        const resized = await optimizeChatImage(source);
+        const optimized = await optimizeChatImage(source);
 
-        assert.ok(resized.size > 512_000);
-        assert.ok(resized.size < 5 * 1024 * 1024);
-        assert.equal(resized.type, "image/webp");
-        assert.equal(resized.name, "photo.webp");
+        assert.ok(optimized.size > 4 * 1024 * 1024);
+        assert.ok(optimized.size <= 5 * 1024 * 1024);
+        assert.equal(optimized.type, "image/webp");
+        assert.equal(optimized.name, "photo.webp");
+        assert.ok(renderedDimensions.every(([width, height]) => width <= 4096 && height <= 4096));
+        assert.ok(renderedQualities.includes(0.92));
+        assert.ok(renderedQualities.some(quality => quality > 0.7 && quality < 0.92));
     } finally {
         if (originalDocument === undefined) delete globalThis.document;
         else globalThis.document = originalDocument;

@@ -5,7 +5,8 @@ const CHAT_KEYS_KEY = "vaii_chat_e2ee_keys_v1";
 const PENDING_INVITES_KEY = "vaii_chat_e2ee_invites_v1";
 const FIRESTORE_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-firestore.js`;
 const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
-const CHAT_IMAGE_TARGET_BYTES = MAX_CHAT_IMAGE_BYTES - 1024;
+const CHAT_IMAGE_MAX_DIMENSION = 4096;
+const CHAT_IMAGE_WEBP_QUALITY = 0.92;
 const MAX_CHAT_PAYLOAD_BYTES = 710_000;
 const CHAT_IMAGE_PREFIX = "VAII_CHAT_IMAGE_V1:";
 const CHAT_MEDIA_PREFIX = "VAII_CHAT_MEDIA_V2:";
@@ -282,6 +283,7 @@ export async function optimizeChatImage(file) {
     if (!file || !CHAT_IMAGE_TYPES.has(file.type) || file.size < 1) {
         throw new Error("Choose a JPEG, PNG, GIF, or WebP image.");
     }
+    if (file.size <= MAX_CHAT_IMAGE_BYTES) return file;
     if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
         throw new Error("This browser cannot resize large chat images.");
     }
@@ -294,9 +296,10 @@ export async function optimizeChatImage(file) {
 
         const baseName = typeof file.name === "string" ? file.name : "Image";
         const optimizedName = `${baseName.replace(/\.[^.]+$/, "") || "image"}.webp`;
-        let width = bitmap.width;
-        let height = bitmap.height;
-        const maxQuality = 1;
+        const dimensionScale = Math.min(1, CHAT_IMAGE_MAX_DIMENSION / Math.max(bitmap.width, bitmap.height));
+        let width = Math.max(1, Math.floor(bitmap.width * dimensionScale));
+        let height = Math.max(1, Math.floor(bitmap.height * dimensionScale));
+        const maxQuality = CHAT_IMAGE_WEBP_QUALITY;
         const minQuality = 0.4;
 
         for (let attempt = 0; attempt < 20; attempt++) {
@@ -305,7 +308,7 @@ export async function optimizeChatImage(file) {
             context.drawImage(bitmap, 0, 0, width, height);
 
             const highestQualityBlob = await canvasToBlob(canvas, maxQuality);
-            if (highestQualityBlob.size <= CHAT_IMAGE_TARGET_BYTES) {
+            if (highestQualityBlob.size <= MAX_CHAT_IMAGE_BYTES) {
                 return new File([highestQualityBlob], optimizedName, {
                     type: "image/webp",
                     lastModified: file.lastModified
@@ -318,7 +321,7 @@ export async function optimizeChatImage(file) {
             for (let qualityAttempt = 0; qualityAttempt < 10; qualityAttempt++) {
                 const quality = (low + high) / 2;
                 const blob = await canvasToBlob(canvas, quality);
-                if (blob.size <= CHAT_IMAGE_TARGET_BYTES) {
+                if (blob.size <= MAX_CHAT_IMAGE_BYTES) {
                     bestBlob = blob;
                     low = quality;
                 } else {
@@ -332,7 +335,7 @@ export async function optimizeChatImage(file) {
                 });
             }
 
-            const scale = Math.sqrt(CHAT_IMAGE_TARGET_BYTES / highestQualityBlob.size) * 0.9;
+            const scale = Math.sqrt(MAX_CHAT_IMAGE_BYTES / highestQualityBlob.size) * 0.9;
             const nextWidth = Math.max(1, Math.floor(width * scale));
             const nextHeight = Math.max(1, Math.floor(height * scale));
             if (nextWidth === width && nextHeight === height) break;
@@ -347,8 +350,8 @@ export async function optimizeChatImage(file) {
 }
 
 export async function encryptChatImage(file, caption, key) {
-    if (!file || typeof file.arrayBuffer !== "function" || file.type !== "image/webp") {
-        throw new Error("Choose a WebP image prepared by the chat image optimizer.");
+    if (!file || typeof file.arrayBuffer !== "function" || !CHAT_IMAGE_TYPES.has(file.type)) {
+        throw new Error("Choose a JPEG, PNG, GIF, or WebP image.");
     }
     const normalizedCaption = String(caption ?? "").trim();
     if (normalizedCaption.length > 500) {
@@ -369,7 +372,7 @@ export async function encryptChatImage(file, caption, key) {
         imageBytes
     );
     const metadata = await encryptChatPayload(CHAT_MEDIA_PREFIX + JSON.stringify({
-        mimeType: "image/webp",
+        mimeType: file.type,
         name: String(file.name || "Image").slice(0, 255),
         caption: normalizedCaption
     }), key);
@@ -490,7 +493,7 @@ export function parseChatMessageContent(content) {
         } catch {
             throw new Error("Invalid encrypted chat image.");
         }
-        if (!image || image.mimeType !== "image/webp" ||
+        if (!image || !CHAT_IMAGE_TYPES.has(image.mimeType) ||
             typeof image.name !== "string" || image.name.length > 255 ||
             typeof image.caption !== "string" || image.caption.length > 500) {
             throw new Error("Invalid encrypted chat image.");
@@ -1837,7 +1840,7 @@ function createChatOverlay() {
         elements.send.disabled = true;
         elements.imageInput.disabled = true;
         elements.imageButton.disabled = true;
-        setStatus(file.size > CHAT_IMAGE_TARGET_BYTES ? "Resizing image to fit the 512 KB chat limit…" : "Preparing image…");
+        setStatus(file.size > MAX_CHAT_IMAGE_BYTES ? "Resizing image to fit the 5 MB chat limit…" : "Preparing image…");
         try {
             selectedImageFile = await optimizeChatImage(file);
             if (selectedImageFile !== file) {
