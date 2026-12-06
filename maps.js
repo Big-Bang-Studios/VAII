@@ -28,6 +28,7 @@ let unsubscribeContactLocations = null;
 let contactLocationsRequestId = 0;
 let navigationWatchId = null;
 let locationWatchId = null;
+let followUserLocation = true;
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
@@ -521,6 +522,7 @@ function createOverlay() {
         </header>
         <div class="vaii-maps-controls">
             <button type="button" id="vaii-maps-locate">Locate me</button>
+            <button type="button" id="vaii-maps-follow" aria-pressed="true">Disable follow</button>
             <label id="vaii-maps-nav-label" hidden><input type="checkbox" id="vaii-maps-nav-toggle"> Voice-guided live navigation</label>
             <select id="vaii-maps-mode" aria-label="Travel mode">
                 <option value="walking">Walking</option>
@@ -563,6 +565,7 @@ function createOverlay() {
     mapElements = {
         close: overlay.querySelector("#vaii-maps-close"),
         locate: overlay.querySelector("#vaii-maps-locate"),
+        follow: overlay.querySelector("#vaii-maps-follow"),
         navLabel: overlay.querySelector("#vaii-maps-nav-label"),
         navToggle: overlay.querySelector("#vaii-maps-nav-toggle"),
         autoPrint: overlay.querySelector("#vaii-maps-auto-print"),
@@ -588,6 +591,13 @@ function createOverlay() {
 
     mapElements.close.addEventListener("click", closeVAiiMaps);
     mapElements.locate.addEventListener("click", locateUser);
+    mapElements.follow.addEventListener("click", () => {
+        followUserLocation = !followUserLocation;
+        updateFollowButton();
+        setMapStatus(followUserLocation
+            ? "Map will follow your live location."
+            : "Map follow is off. Your blue dot will keep updating.");
+    });
     mapElements.saveFavorite.addEventListener("click", toggleFavorite);
     mapElements.destination.setAttribute("list", "vaii-maps-favorite-suggestions");
     mapElements.destination.addEventListener("input", handleDestinationInput);
@@ -653,6 +663,12 @@ function createOverlay() {
         if (event.key === "Enter") requestDirections();
     });
     return overlay;
+}
+
+function updateFollowButton() {
+    if (!mapElements?.follow) return;
+    mapElements.follow.textContent = followUserLocation ? "Disable follow" : "Enable follow";
+    mapElements.follow.setAttribute("aria-pressed", String(followUserLocation));
 }
 
 function refreshFavoriteSuggestions() {
@@ -1133,6 +1149,9 @@ function startLiveLocationTracking(leaflet) {
             location => {
                 if (!overlay || overlay.hidden || !mapInstance) return;
                 updateLocationMarker(location, leaflet, false, false);
+                if (followUserLocation) {
+                    mapInstance.panTo([location.latitude, location.longitude], { animate: true });
+                }
             },
             error => {
                 if (error.code === 1) stopLiveLocationTracking();
@@ -1184,6 +1203,8 @@ async function locateUser() {
     try {
         const location = await getPreciseLocation();
         if (!mapInstance) return;
+        followUserLocation = true;
+        updateFollowButton();
         updateLocationMarker(location, window.L);
         startLiveLocationTracking(window.L);
     } catch (error) {
@@ -1345,6 +1366,8 @@ export async function openVAiiMaps() {
     refreshFavoriteSuggestions();
     mapElements.shareContact.value = "";
     mapElements.requestLocation.disabled = true;
+    followUserLocation = true;
+    updateFollowButton();
     mapElements.mode.value = preferences.mode;
     mapElements.autoPrint.checked = preferences.autoPrint;
     mapElements.navToggle.checked = preferences.liveVoice && isDeveloperModeEnabled();
