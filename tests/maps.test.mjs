@@ -17,7 +17,8 @@ const {
     searchLocationSuggestions,
     saveFavoritePlace,
     saveMapsPreferences,
-    supportsScreenWakeLock
+    supportsScreenWakeLock,
+    watchPreciseLocation
 } =
     await import(`data:text/javascript;base64,${Buffer.from(mapsSource).toString("base64")}`);
 
@@ -107,6 +108,38 @@ test("map location permission requests a fresh high-accuracy position", async ()
     assert.equal(requestOptions.enableHighAccuracy, true);
     assert.equal(requestOptions.maximumAge, 0);
     assert.deepEqual(location, { latitude: 40.7, longitude: -74, accuracy: 8 });
+});
+
+test("live map location watches for fresh high-accuracy position updates", () => {
+    let update;
+    let locationError;
+    let locationErrorCallback;
+    let requestOptions;
+    let locationSuccess;
+    const watchId = watchPreciseLocation(
+        location => { update = location; },
+        error => { locationError = error; },
+        {
+            watchPosition(success, error, options) {
+                locationSuccess = success;
+                locationErrorCallback = error;
+                assert.equal(typeof error, "function");
+                requestOptions = options;
+                return 42;
+            }
+        }
+    );
+
+    assert.equal(watchId, 42);
+    assert.equal(requestOptions.enableHighAccuracy, true);
+    assert.equal(requestOptions.maximumAge, 0);
+    assert.equal(requestOptions.timeout, 15000);
+    const position = { coords: { latitude: 40.7, longitude: -74, accuracy: 8 } };
+    locationSuccess(position);
+    assert.deepEqual(update, { latitude: 40.7, longitude: -74, accuracy: 8 });
+    const error = new Error("Location unavailable.");
+    locationErrorCallback(error);
+    assert.equal(locationError, error);
 });
 
 test("directions use OpenStreetMap walking and driving routers", () => {

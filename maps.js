@@ -27,6 +27,7 @@ let contactLocationTimers = new Map();
 let unsubscribeContactLocations = null;
 let contactLocationsRequestId = 0;
 let navigationWatchId = null;
+let locationWatchId = null;
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
@@ -548,7 +549,7 @@ function createOverlay() {
         </div>
         <div id="vaii-maps-status" role="status" aria-live="polite">Allow precise location when prompted to show your location dot.</div>
         <div id="vaii-maps-wake-lock-status" role="status" aria-live="polite"></div>
-        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles load from OpenStreetMap. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot appears only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
+        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles load from OpenStreetMap. Your blue location dot updates live only while VAII Maps is open and is not shared. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot updates live only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
         <div id="vaii-maps-map" aria-label="OpenStreetMap"></div>
         <p id="vaii-maps-print-summary" hidden></p>
         <div class="vaii-maps-actions">
@@ -1100,27 +1101,81 @@ export function getPreciseLocation(geolocation = navigator.geolocation) {
     });
 }
 
-function updateLocationMarker(location, leaflet) {
+export function watchPreciseLocation(onLocation, onError, geolocation = navigator.geolocation) {
+    if (!geolocation?.watchPosition) {
+        throw new Error("This browser does not support live location tracking.");
+    }
+    if (typeof onLocation !== "function" || typeof onError !== "function") {
+        throw new Error("Live location tracking requires location and error callbacks.");
+    }
+    return geolocation.watchPosition(
+        position => onLocation({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy
+        }),
+        onError,
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+    );
+}
+
+function stopLiveLocationTracking() {
+    if (locationWatchId === null) return;
+    const watchId = locationWatchId;
+    locationWatchId = null;
+    navigator.geolocation?.clearWatch(watchId);
+}
+
+function startLiveLocationTracking(leaflet) {
+    if (locationWatchId !== null) return;
+    try {
+        locationWatchId = watchPreciseLocation(
+            location => {
+                if (!overlay || overlay.hidden || !mapInstance) return;
+                updateLocationMarker(location, leaflet, false, false);
+            },
+            error => {
+                if (error.code === 1) stopLiveLocationTracking();
+                const message = error.code === 1
+                    ? "Live location permission was denied. Your location dot will not update."
+                    : "Live location was interrupted. Check your device location settings.";
+                setMapStatus(message, true);
+            }
+        );
+        setMapStatus("Live location tracking is on while VAII Maps is open.");
+    } catch (error) {
+        setMapStatus(error.message, true);
+    }
+}
+
+function updateLocationMarker(location, leaflet, center = true, announce = true) {
     currentLocation = location;
     const point = [location.latitude, location.longitude];
-    if (locationMarker) locationMarker.remove();
-    if (accuracyCircle) accuracyCircle.remove();
-    locationMarker = leaflet.circleMarker(point, {
-        radius: 8,
-        color: "#fff",
-        weight: 3,
-        fillColor: "#1687ff",
-        fillOpacity: 1
-    }).addTo(mapInstance).bindPopup("Your current location");
-    accuracyCircle = leaflet.circle(point, {
-        radius: location.accuracy,
-        color: "#1687ff",
-        weight: 1,
-        fillColor: "#1687ff",
-        fillOpacity: 0.12
-    }).addTo(mapInstance);
-    mapInstance.setView(point, 15);
-    setMapStatus(`Location found (reported accuracy ±${Math.round(location.accuracy)} m).`);
+    if (locationMarker) {
+        locationMarker.setLatLng(point);
+    } else {
+        locationMarker = leaflet.circleMarker(point, {
+            radius: 8,
+            color: "#fff",
+            weight: 3,
+            fillColor: "#1687ff",
+            fillOpacity: 1
+        }).addTo(mapInstance).bindPopup("Your current location");
+    }
+    if (accuracyCircle) {
+        accuracyCircle.setLatLng(point);
+        accuracyCircle.setRadius(location.accuracy);
+    } else {
+        accuracyCircle = leaflet.circle(point, {
+            radius: location.accuracy,
+            color: "#1687ff",
+            weight: 1,
+            fillColor: "#1687ff",
+            fillOpacity: 0.12
+        }).addTo(mapInstance);
+    }
+    if (center) mapInstance.setView(point, 15);
+    if (announce) setMapStatus(`Location found (reported accuracy ±${Math.round(location.accuracy)} m).`);
 }
 
 async function locateUser() {
@@ -1130,6 +1185,7 @@ async function locateUser() {
         const location = await getPreciseLocation();
         if (!mapInstance) return;
         updateLocationMarker(location, window.L);
+        startLiveLocationTracking(window.L);
     } catch (error) {
         setMapStatus(error.message, true);
     } finally {
@@ -1263,6 +1319,7 @@ export function closeVAiiMaps() {
     cancelAddressSuggestionSearch();
     addressSuggestions = [];
     releaseScreenWakeLock();
+    stopLiveLocationTracking();
     contactLocationsRequestId++;
     unsubscribeContactLocations?.();
     unsubscribeContactLocations = null;
@@ -1301,6 +1358,7 @@ export async function openVAiiMaps() {
     mapElements.steps.replaceChildren();
     currentRoute = null;
     mapElements.printSummary.textContent = "";
+    stopLiveLocationTracking();
     stopLiveNavigation();
     currentLocation = null;
     locationMarker?.remove();
@@ -1346,6 +1404,7 @@ export async function openVAiiMaps() {
         if (overlay.hidden) return;
         if (result.location) {
             updateLocationMarker(result.location, leaflet);
+            startLiveLocationTracking(leaflet);
         } else {
             setMapStatus(result.error.message, true);
         }
