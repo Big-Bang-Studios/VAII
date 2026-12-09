@@ -5,6 +5,7 @@ const MAX_MAP_FAVORITES = 30;
 const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
 const MAX_PRINTABLE_ROUTE_STEPS = 10;
+const NOMINATIM_MIN_REQUEST_INTERVAL_MS = 1000;
 
 let overlay = null;
 let mapElements = null;
@@ -29,6 +30,11 @@ let contactLocationsRequestId = 0;
 let navigationWatchId = null;
 let locationWatchId = null;
 let followUserLocation = true;
+let cityBoundaryMode = false;
+let cityBoundaryRequestId = 0;
+let cityBoundaryRequestQueue = Promise.resolve();
+let lastNominatimRequestAt = 0;
+let cityBoundaryLayers = new Map();
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
@@ -403,6 +409,106 @@ export async function searchLocationSuggestions(query, fetchImpl = fetch, proxim
         .slice(0, 5);
 }
 
+function isPolygonGeometry(geometry) {
+    return geometry &&
+        (geometry.type === "Polygon" || geometry.type === "MultiPolygon") &&
+        Array.isArray(geometry.coordinates) &&
+        geometry.coordinates.length > 0;
+}
+
+function getCityNameFromReverseResult(feature) {
+    const properties = feature?.properties;
+    const address = properties?.address;
+    if (!properties || !address || typeof address !== "object") return null;
+    const cityName = address.city || address.town || address.municipality || address.village ||
+        (["city", "town", "village", "municipality"].includes(properties.addresstype) ? properties.name : "");
+    return typeof cityName === "string" && cityName.trim()
+        ? {
+            name: cityName.trim(),
+            query: [cityName, address.state, address.country]
+                .filter(value => typeof value === "string" && value.trim())
+                .join(", ")
+        }
+        : null;
+}
+
+function createRateLimitedNominatimFetch(fetchImpl) {
+    return request => {
+        const scheduledRequest = cityBoundaryRequestQueue.then(async () => {
+            const waitMs = Math.max(
+                0,
+                NOMINATIM_MIN_REQUEST_INTERVAL_MS - (Date.now() - lastNominatimRequestAt)
+            );
+            if (waitMs > 0) {
+                await new Promise(resolve => setTimeout(resolve, waitMs));
+            }
+            lastNominatimRequestAt = Date.now();
+            return fetchImpl(request);
+        });
+        cityBoundaryRequestQueue = scheduledRequest.then(() => undefined, () => undefined);
+        return scheduledRequest;
+    };
+}
+
+export async function getCityBoundary(latitude, longitude, fetchImpl = fetch) {
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+        throw new Error("Choose a valid map location to find its city boundary.");
+    }
+
+    const rateLimitedFetch = createRateLimitedNominatimFetch(fetchImpl);
+    const reverseUrl = new URL("https://nominatim.openstreetmap.org/reverse");
+    reverseUrl.search = new URLSearchParams({
+        lat: String(latitude),
+        lon: String(longitude),
+        zoom: "10",
+        addressdetails: "1",
+        format: "geojson",
+        polygon_geojson: "1",
+        polygon_threshold: "0.005"
+    });
+    const reverseResult = await fetchMapsJson(reverseUrl, rateLimitedFetch, "The city lookup service");
+    const reverseFeature = reverseResult?.features?.[0];
+    const city = getCityNameFromReverseResult(reverseFeature);
+    if (!city) {
+        throw new Error("No city was found at that map location. Try clicking closer to a city name.");
+    }
+
+    const reverseProperties = reverseFeature.properties;
+    const reverseName = typeof reverseProperties.name === "string"
+        ? reverseProperties.name.trim().toLocaleLowerCase()
+        : "";
+    if (isPolygonGeometry(reverseFeature.geometry) &&
+        ["city", "town"].includes(reverseProperties.addresstype) &&
+        reverseName === city.name.toLocaleLowerCase()) {
+        return { name: city.name, feature: reverseFeature };
+    }
+
+    const boundaryUrl = new URL("https://nominatim.openstreetmap.org/search");
+    boundaryUrl.search = new URLSearchParams({
+        q: city.query,
+        format: "geojson",
+        polygon_geojson: "1",
+        polygon_threshold: "0.005",
+        limit: "10"
+    });
+    const boundaryResult = await fetchMapsJson(boundaryUrl, rateLimitedFetch, "The city boundary service");
+    const cityName = city.name.toLocaleLowerCase();
+    const matchingBoundaries = (Array.isArray(boundaryResult?.features) ? boundaryResult.features : [])
+        .filter(feature =>
+            feature?.properties?.category === "boundary" &&
+            feature.properties.type === "administrative" &&
+            typeof feature.properties.name === "string" &&
+            feature.properties.name.trim().toLocaleLowerCase() === cityName &&
+            isPolygonGeometry(feature.geometry)
+        );
+    if (!matchingBoundaries.length) {
+        throw new Error(`No current OpenStreetMap administrative boundary was found for ${city.name}.`);
+    }
+
+    return { name: city.name, feature: matchingBoundaries[0] };
+}
+
 export function parseDirectionsResponse(data) {
     const route = Array.isArray(data?.routes) ? data.routes[0] : null;
     const coordinates = route?.geometry?.coordinates;
@@ -523,6 +629,7 @@ function createOverlay() {
         <div class="vaii-maps-controls">
             <button type="button" id="vaii-maps-locate">Locate me</button>
             <button type="button" id="vaii-maps-follow" aria-pressed="true">Disable follow</button>
+            <button type="button" id="vaii-maps-city-borders" aria-pressed="false">Show city borders</button>
             <label id="vaii-maps-nav-label" hidden><input type="checkbox" id="vaii-maps-nav-toggle"> Voice-guided live navigation</label>
             <select id="vaii-maps-mode" aria-label="Travel mode">
                 <option value="walking">Walking</option>
@@ -551,7 +658,7 @@ function createOverlay() {
         </div>
         <div id="vaii-maps-status" role="status" aria-live="polite">Allow precise location when prompted to show your location dot.</div>
         <div id="vaii-maps-wake-lock-status" role="status" aria-live="polite"></div>
-        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles load from OpenStreetMap. Your blue location dot updates live only while VAII Maps is open and is not shared. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot updates live only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
+        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles and city administrative boundaries use OpenStreetMap data, not census estimates. Your blue location dot updates live only while VAII Maps is open and is not shared. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot updates live only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
         <div id="vaii-maps-map" aria-label="OpenStreetMap"></div>
         <p id="vaii-maps-print-summary" hidden></p>
         <div class="vaii-maps-actions">
@@ -566,6 +673,7 @@ function createOverlay() {
         close: overlay.querySelector("#vaii-maps-close"),
         locate: overlay.querySelector("#vaii-maps-locate"),
         follow: overlay.querySelector("#vaii-maps-follow"),
+        cityBorders: overlay.querySelector("#vaii-maps-city-borders"),
         navLabel: overlay.querySelector("#vaii-maps-nav-label"),
         navToggle: overlay.querySelector("#vaii-maps-nav-toggle"),
         autoPrint: overlay.querySelector("#vaii-maps-auto-print"),
@@ -597,6 +705,18 @@ function createOverlay() {
         setMapStatus(followUserLocation
             ? "Map will follow your live location."
             : "Map follow is off. Your blue dot will keep updating.");
+    });
+    mapElements.cityBorders.addEventListener("click", () => {
+        cityBoundaryMode = !cityBoundaryMode;
+        cityBoundaryRequestId++;
+        if (cityBoundaryMode) {
+            followUserLocation = false;
+            updateFollowButton();
+        }
+        updateCityBoundaryButton();
+        setMapStatus(cityBoundaryMode
+            ? "Click a city name on the map to show its current OpenStreetMap boundary."
+            : "City boundary selection canceled.");
     });
     mapElements.saveFavorite.addEventListener("click", toggleFavorite);
     mapElements.destination.setAttribute("list", "vaii-maps-favorite-suggestions");
@@ -669,6 +789,42 @@ function updateFollowButton() {
     if (!mapElements?.follow) return;
     mapElements.follow.textContent = followUserLocation ? "Disable follow" : "Enable follow";
     mapElements.follow.setAttribute("aria-pressed", String(followUserLocation));
+}
+
+function updateCityBoundaryButton() {
+    if (!mapElements?.cityBorders) return;
+    mapElements.cityBorders.textContent = cityBoundaryMode ? "Cancel city borders" : "Show city borders";
+    mapElements.cityBorders.setAttribute("aria-pressed", String(cityBoundaryMode));
+}
+
+async function showCityBoundaryAt(latitude, longitude) {
+    const requestId = ++cityBoundaryRequestId;
+    setMapStatus("Finding the current city boundary from OpenStreetMap…");
+    try {
+        const boundary = await getCityBoundary(latitude, longitude);
+        if (requestId !== cityBoundaryRequestId || !cityBoundaryMode || overlay.hidden || !mapInstance) return;
+        const properties = boundary.feature.properties || {};
+        const key = properties.osm_type && properties.osm_id
+            ? `${properties.osm_type}${properties.osm_id}`
+            : boundary.name;
+        cityBoundaryLayers.get(key)?.remove();
+        const layer = window.L.geoJSON(boundary.feature, {
+            style: {
+                color: "#ffc857",
+                weight: 3,
+                opacity: 0.95,
+                fillColor: "#ffc857",
+                fillOpacity: 0.12
+            }
+        }).addTo(mapInstance);
+        cityBoundaryLayers.set(key, layer);
+        mapInstance.fitBounds(layer.getBounds(), { padding: [24, 24], maxZoom: 12 });
+        setMapStatus(`Showing the current OpenStreetMap administrative boundary for ${boundary.name}.`);
+    } catch (error) {
+        if (requestId === cityBoundaryRequestId && !overlay.hidden) {
+            setMapStatus(`Could not show the city boundary: ${error.message}`, true);
+        }
+    }
 }
 
 function refreshFavoriteSuggestions() {
@@ -1341,6 +1497,11 @@ export function closeVAiiMaps() {
     addressSuggestions = [];
     releaseScreenWakeLock();
     stopLiveLocationTracking();
+    cityBoundaryMode = false;
+    cityBoundaryRequestId++;
+    updateCityBoundaryButton();
+    cityBoundaryLayers.forEach(layer => layer.remove());
+    cityBoundaryLayers.clear();
     contactLocationsRequestId++;
     unsubscribeContactLocations?.();
     unsubscribeContactLocations = null;
@@ -1368,6 +1529,11 @@ export async function openVAiiMaps() {
     mapElements.requestLocation.disabled = true;
     followUserLocation = true;
     updateFollowButton();
+    cityBoundaryMode = false;
+    cityBoundaryRequestId++;
+    updateCityBoundaryButton();
+    cityBoundaryLayers.forEach(layer => layer.remove());
+    cityBoundaryLayers.clear();
     mapElements.mode.value = preferences.mode;
     mapElements.autoPrint.checked = preferences.autoPrint;
     mapElements.navToggle.checked = preferences.liveVoice && isDeveloperModeEnabled();
@@ -1411,6 +1577,10 @@ export async function openVAiiMaps() {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             }).addTo(mapInstance);
             mapInstance.on("click", event => {
+                if (cityBoundaryMode) {
+                    void showCityBoundaryAt(event.latlng.lat, event.latlng.lng);
+                    return;
+                }
                 setSelectedDestination({
                     label: "Selected map location",
                     latitude: event.latlng.lat,

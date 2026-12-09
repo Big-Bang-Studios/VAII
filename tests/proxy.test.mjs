@@ -56,3 +56,26 @@ test("URL expansion returns the final URL from Microlink", async () => {
         globalThis.fetch = originalFetch;
     }
 });
+
+test("Nominatim proxy requests identify VAII Maps", async () => {
+    const originalFetch = globalThis.fetch;
+    let requestOptions;
+    globalThis.fetch = async (_url, options) => {
+        requestOptions = options;
+        return { ok: true, json: async () => ({ type: "FeatureCollection", features: [] }) };
+    };
+
+    try {
+        const response = createResponse();
+        await proxyHandler({
+            method: "GET",
+            headers: { origin: "https://vaii-two.vercel.app" },
+            query: { url: "https://nominatim.openstreetmap.org/reverse?format=geojson" }
+        }, response);
+
+        assert.equal(response.statusCode, 200);
+        assert.equal(requestOptions.headers["User-Agent"], "VAII Maps/1.0 (https://vaii-two.vercel.app)");
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});

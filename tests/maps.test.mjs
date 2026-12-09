@@ -8,6 +8,7 @@ const {
     buildDirectionsUrl,
     canPrintRoute,
     geocodeLocation,
+    getCityBoundary,
     getFavoritePlaces,
     getMapsPreferences,
     getPreciseLocation,
@@ -140,6 +141,90 @@ test("live map location watches for fresh high-accuracy position updates", () =>
     const error = new Error("Location unavailable.");
     locationErrorCallback(error);
     assert.equal(locationError, error);
+});
+
+test("city boundary lookup uses current OSM administrative geometry for the city at a map point", async () => {
+    const requests = [];
+    const boundaryFeature = {
+        type: "Feature",
+        properties: {
+            name: "New York",
+            category: "boundary",
+            type: "administrative",
+            osm_type: "relation",
+            osm_id: 175905
+        },
+        geometry: { type: "MultiPolygon", coordinates: [[[[ -74, 40 ], [ -73, 40 ], [ -73, 41 ], [ -74, 40 ]]]] }
+    };
+    const boundary = await getCityBoundary(40.7128, -74.006, async url => {
+        const requestUrl = new URL(url);
+        requests.push(requestUrl);
+        return {
+            ok: true,
+            async json() {
+                if (requestUrl.pathname.endsWith("/reverse")) {
+                    return {
+                        type: "FeatureCollection",
+                        features: [{
+                            type: "Feature",
+                            properties: {
+                                name: "Manhattan",
+                                addresstype: "suburb",
+                                address: {
+                                    city: "New York",
+                                    state: "New York",
+                                    country: "United States"
+                                }
+                            },
+                            geometry: { type: "MultiPolygon", coordinates: [] }
+                        }]
+                    };
+                }
+                return {
+                    type: "FeatureCollection",
+                    features: [
+                        {
+                            ...boundaryFeature,
+                            properties: { ...boundaryFeature.properties, name: "Newark" }
+                        },
+                        {
+                            ...boundaryFeature,
+                            geometry: { type: "Point", coordinates: [-74, 40.7] }
+                        },
+                        boundaryFeature
+                    ]
+                };
+            }
+        };
+    });
+
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].searchParams.get("format"), "geojson");
+    assert.equal(requests[0].searchParams.get("polygon_geojson"), "1");
+    assert.equal(requests[0].searchParams.get("zoom"), "10");
+    assert.equal(requests[1].searchParams.get("q"), "New York, New York, United States");
+    assert.equal(requests[1].searchParams.get("polygon_geojson"), "1");
+    assert.deepEqual(boundary, { name: "New York", feature: boundaryFeature });
+});
+
+test("city boundary lookup rejects locations without a valid administrative polygon", async () => {
+    await assert.rejects(getCityBoundary(91, 0), /valid map location/);
+    await assert.rejects(
+        getCityBoundary(40.7, -74, async () => ({
+            ok: true,
+            async json() {
+                return {
+                    type: "FeatureCollection",
+                    features: [{
+                        type: "Feature",
+                        properties: { name: "Nowhere", addresstype: "suburb", address: {} },
+                        geometry: { type: "Point", coordinates: [0, 0] }
+                    }]
+                };
+            }
+        })),
+        /No city was found/
+    );
 });
 
 test("directions use OpenStreetMap walking and driving routers", () => {

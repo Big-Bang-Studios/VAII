@@ -212,11 +212,16 @@ export default async function handler(req, res) {
     if (url) {
         try {
             const decodedUrl = decodeURIComponent(url);
+            const targetUrl = new URL(decodedUrl);
+            const headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                'Accept': 'application/json, text/plain, */*'
+            };
+            if (targetUrl.hostname === 'nominatim.openstreetmap.org') {
+                headers['User-Agent'] = 'VAII Maps/1.0 (https://vaii-two.vercel.app)';
+            }
             const targetRes = await fetch(decodedUrl, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                    'Accept': 'application/json, text/plain, */*'
-                }
+                headers
             });
             if (!targetRes.ok) {
                 return res.status(targetRes.status).json({ error: `Upstream returned ${targetRes.status}` });
