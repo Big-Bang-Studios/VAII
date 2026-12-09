@@ -808,15 +808,26 @@ async function showCityBoundaryAt(latitude, longitude) {
             ? `${properties.osm_type}${properties.osm_id}`
             : boundary.name;
         cityBoundaryLayers.get(key)?.remove();
-        const layer = window.L.geoJSON(boundary.feature, {
+        const touchTarget = window.L.geoJSON(boundary.feature, {
+            style: {
+                color: "#ffc857",
+                weight: 24,
+                opacity: 0.01,
+                fillColor: "#ffc857",
+                fillOpacity: 0.01
+            }
+        });
+        const visibleBoundary = window.L.geoJSON(boundary.feature, {
             style: {
                 color: "#ffc857",
                 weight: 3,
                 opacity: 0.95,
                 fillColor: "#ffc857",
                 fillOpacity: 0.12
-            }
-        }).addTo(mapInstance);
+            },
+            interactive: false
+        });
+        const layer = window.L.featureGroup([touchTarget, visibleBoundary]).addTo(mapInstance);
         cityBoundaryLayers.set(key, layer);
         mapInstance.fitBounds(layer.getBounds(), { padding: [24, 24], maxZoom: 12 });
         setMapStatus(`Showing the current OpenStreetMap administrative boundary for ${boundary.name}.`);
