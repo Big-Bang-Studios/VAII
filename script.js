@@ -3670,8 +3670,14 @@ function fetchUniversityDirectory(collegeName) {
 
 function fetchNasaAPOD() {
     output.innerHTML = `<div class="generation-status"><div class="loader-spinner"></div> Transmitting NASA deep space telemetry...</div>`;
-    fetch('https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY')
-        .then(res => res.json())
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    fetch('https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY', { signal: controller.signal })
+        .then(res => {
+            if (!res.ok) throw new Error(`NASA APOD returned HTTP ${res.status}.`);
+            return res.json();
+        })
         .then(data => {
             if (!data.title) throw new Error("NASA APOD failed");
             const isVideo = data.media_type === "video";
@@ -3689,7 +3695,13 @@ function fetchNasaAPOD() {
             `;
             handleVaiiDataOutput(`NASA APOD: ${data.title}. ${data.explanation}`, html);
         })
-        .catch(() => handleVaiiDataOutput("Could not load NASA telemetry.", `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ff4d4d; text-align: left;">NASA APOD connection timed out. Please try again.</div>`));
+        .catch(error => {
+            const message = error.name === "AbortError"
+                ? "NASA APOD request timed out after 15 seconds. Please try again."
+                : `NASA APOD request failed: ${error.message || String(error)}`;
+            handleVaiiDataOutput("Could not load NASA telemetry.", `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ff4d4d; text-align: left;">${escapeHtml(message)}</div>`);
+        })
+        .finally(() => clearTimeout(timeoutId));
 }
 
 function fetchAdviceSlip() {
