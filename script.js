@@ -2753,10 +2753,13 @@ function fetchLiveStreamPlayer(songQuery) {
     const cleanTrack = songQuery.trim();
     output.innerHTML = `<div class="generation-status"><div class="loader-spinner"></div> Loading stream matrices for "${cleanTrack}"...</div>`;
 
-    fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(cleanTrack)}&entity=song&limit=1`)
+    fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(cleanTrack)}&entity=song&limit=10`)
         .then(res => res.json())
         .then(data => {
-            const track = data.results?.[0];
+            const results = Array.isArray(data.results) ? data.results : [];
+            const track = results.find(result =>
+                typeof result.previewUrl === "string" && result.previewUrl.trim()
+            ) || results[0];
             const title = track ? track.trackName : cleanTrack;
             const artist = track ? track.artistName : "Various Artists";
             const artwork = track?.artworkUrl100 || "";
@@ -4794,7 +4797,7 @@ function runInfoExecution(query) {
         }[command];
 
         let invalidArgument = !argument ||
-            (trimmedQ.startsWith("/") && !["repo", "github", "movie", "timer"].includes(command));
+            (trimmedQ.startsWith("/") && !["repo", "github", "movie", "timer", "play"].includes(command));
         if (!invalidArgument && (command === "repo" || command === "github")) {
             invalidArgument = !/^[^/\s]+\/[^/\s]+$/.test(argument);
         } else if (!invalidArgument && command === "timer") {
