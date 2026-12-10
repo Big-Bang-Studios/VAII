@@ -14,6 +14,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 
 import { launchTerminalSandbox } from "./terminal.js";
+import { resolveCryptoAsset } from "./crypto.js";
 import {
     configureContactChat,
     getActiveContactLocationShares,
@@ -6988,12 +6989,13 @@ async function handleCryptoQuery(symbol) {
 
     handleVaiiDataOutput("Crypto Ticker", `<div style="color:#a98bdf; padding:12px;">Fetching live market data for ${escapeHtml(cleanSymbol.toUpperCase())}...</div>`);
     try {
-        const searchResponse = await fetch(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(cleanSymbol)}`);
-        if (!searchResponse.ok) throw new Error(`CoinGecko search returned ${searchResponse.status}`);
-        const searchData = await searchResponse.json();
-        const asset = (searchData.coins || [])
-            .filter(item => item.symbol?.toLowerCase() === cleanSymbol.toLowerCase())
-            .sort((a, b) => (a.market_cap_rank || Infinity) - (b.market_cap_rank || Infinity))[0];
+        let asset = resolveCryptoAsset(cleanSymbol);
+        if (!asset) {
+            const searchResponse = await fetch(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(cleanSymbol)}`);
+            if (!searchResponse.ok) throw new Error(`CoinGecko search returned ${searchResponse.status}`);
+            const searchData = await searchResponse.json();
+            asset = resolveCryptoAsset(cleanSymbol, searchData.coins || []);
+        }
 
         if (!asset) {
             handleVaiiDataOutput("Crypto asset not found.", `<div style="color:#ff5555; padding:12px;">No CoinGecko asset matched symbol <code>${escapeHtml(cleanSymbol.toUpperCase())}</code>.</div>`);
