@@ -3955,13 +3955,16 @@ function fetchClientIPLookup() {
 
 function fetchSongTrack(songQuery) {
     output.innerHTML = `<div class="generation-status"><div class="loader-spinner"></div> Searching music library for "${songQuery}"...</div>`;
-    fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(songQuery)}&entity=song&limit=1`)
+    fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(songQuery)}&entity=song&limit=10`)
         .then(res => res.json())
         .then(data => {
-            if (!data.results || data.results.length === 0) {
+            const results = Array.isArray(data.results) ? data.results : [];
+            if (results.length === 0) {
                 return handleVaiiDataOutput("No song track found for " + songQuery, `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ffc107; text-align: left;">No songs found for "${songQuery}".</div>`);
             }
-            const track = data.results[0];
+            const track = results.find(result =>
+                typeof result.previewUrl === "string" && result.previewUrl.trim()
+            ) || results[0];
             const html = `
                 <div style="background: #1a1a1a; padding: 16px; border-radius: 12px; border-left: 4px solid #1db954; text-align: left;">
                     <div style="display: flex; gap: 15px; align-items: center; margin-bottom: 12px;">
@@ -4797,7 +4800,7 @@ function runInfoExecution(query) {
         }[command];
 
         let invalidArgument = !argument ||
-            (trimmedQ.startsWith("/") && !["repo", "github", "movie", "timer", "play"].includes(command));
+            (trimmedQ.startsWith("/") && !["repo", "github", "movie", "timer", "play", "song", "music", "track"].includes(command));
         if (!invalidArgument && (command === "repo" || command === "github")) {
             invalidArgument = !/^[^/\s]+\/[^/\s]+$/.test(argument);
         } else if (!invalidArgument && command === "timer") {
