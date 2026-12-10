@@ -6,6 +6,7 @@ const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
 const MAX_PRINTABLE_ROUTE_STEPS = 10;
 const NOMINATIM_MIN_REQUEST_INTERVAL_MS = 1000;
+const MIN_CITY_BOUNDARY_ZOOM = 13;
 const CITY_BOUNDARY_MAX_SELECT_ZOOM = 11;
 
 let overlay = null;
@@ -809,7 +810,13 @@ async function showCityBoundaryAt(latitude, longitude) {
             interactive: false
         });
         cityBoundaryLayer = window.L.featureGroup([touchTarget, visibleBoundary]).addTo(mapInstance);
-        mapInstance.fitBounds(cityBoundaryLayer.getBounds(), { padding: [24, 24], maxZoom: 12 });
+        mapInstance.fitBounds(cityBoundaryLayer.getBounds(), {
+            padding: [24, 24],
+            maxZoom: MIN_CITY_BOUNDARY_ZOOM
+        });
+        if (mapInstance.getZoom() < MIN_CITY_BOUNDARY_ZOOM) {
+            mapInstance.setZoom(MIN_CITY_BOUNDARY_ZOOM);
+        }
         setMapStatus(`Showing the current OpenStreetMap administrative boundary for ${boundary.name}.`);
     } catch (error) {
         if (requestId === cityBoundaryRequestId && !overlay.hidden) {
