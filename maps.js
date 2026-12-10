@@ -34,7 +34,7 @@ let cityBoundaryMode = false;
 let cityBoundaryRequestId = 0;
 let cityBoundaryRequestQueue = Promise.resolve();
 let lastNominatimRequestAt = 0;
-let cityBoundaryLayers = new Map();
+let cityBoundaryLayer = null;
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
@@ -797,17 +797,18 @@ function updateCityBoundaryButton() {
     mapElements.cityBorders.setAttribute("aria-pressed", String(cityBoundaryMode));
 }
 
+function clearCityBoundary() {
+    cityBoundaryLayer?.remove();
+    cityBoundaryLayer = null;
+}
+
 async function showCityBoundaryAt(latitude, longitude) {
     const requestId = ++cityBoundaryRequestId;
+    clearCityBoundary();
     setMapStatus("Finding the current city boundary from OpenStreetMap…");
     try {
         const boundary = await getCityBoundary(latitude, longitude);
         if (requestId !== cityBoundaryRequestId || !cityBoundaryMode || overlay.hidden || !mapInstance) return;
-        const properties = boundary.feature.properties || {};
-        const key = properties.osm_type && properties.osm_id
-            ? `${properties.osm_type}${properties.osm_id}`
-            : boundary.name;
-        cityBoundaryLayers.get(key)?.remove();
         const touchTarget = window.L.geoJSON(boundary.feature, {
             style: {
                 color: "#ffc857",
@@ -827,9 +828,8 @@ async function showCityBoundaryAt(latitude, longitude) {
             },
             interactive: false
         });
-        const layer = window.L.featureGroup([touchTarget, visibleBoundary]).addTo(mapInstance);
-        cityBoundaryLayers.set(key, layer);
-        mapInstance.fitBounds(layer.getBounds(), { padding: [24, 24], maxZoom: 12 });
+        cityBoundaryLayer = window.L.featureGroup([touchTarget, visibleBoundary]).addTo(mapInstance);
+        mapInstance.fitBounds(cityBoundaryLayer.getBounds(), { padding: [24, 24], maxZoom: 12 });
         setMapStatus(`Showing the current OpenStreetMap administrative boundary for ${boundary.name}.`);
     } catch (error) {
         if (requestId === cityBoundaryRequestId && !overlay.hidden) {
@@ -1511,8 +1511,7 @@ export function closeVAiiMaps() {
     cityBoundaryMode = false;
     cityBoundaryRequestId++;
     updateCityBoundaryButton();
-    cityBoundaryLayers.forEach(layer => layer.remove());
-    cityBoundaryLayers.clear();
+    clearCityBoundary();
     contactLocationsRequestId++;
     unsubscribeContactLocations?.();
     unsubscribeContactLocations = null;
@@ -1543,8 +1542,7 @@ export async function openVAiiMaps() {
     cityBoundaryMode = false;
     cityBoundaryRequestId++;
     updateCityBoundaryButton();
-    cityBoundaryLayers.forEach(layer => layer.remove());
-    cityBoundaryLayers.clear();
+    clearCityBoundary();
     mapElements.mode.value = preferences.mode;
     mapElements.autoPrint.checked = preferences.autoPrint;
     mapElements.navToggle.checked = preferences.liveVoice && isDeveloperModeEnabled();
