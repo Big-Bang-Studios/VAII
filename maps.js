@@ -6,6 +6,7 @@ const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
 const MAX_PRINTABLE_ROUTE_STEPS = 10;
 const NOMINATIM_MIN_REQUEST_INTERVAL_MS = 1000;
+const CITY_BOUNDARY_MAX_SELECT_ZOOM = 11;
 
 let overlay = null;
 let mapElements = null;
@@ -30,7 +31,6 @@ let contactLocationsRequestId = 0;
 let navigationWatchId = null;
 let locationWatchId = null;
 let followUserLocation = true;
-let cityBoundaryMode = false;
 let cityBoundaryRequestId = 0;
 let cityBoundaryRequestQueue = Promise.resolve();
 let lastNominatimRequestAt = 0;
@@ -629,7 +629,6 @@ function createOverlay() {
         <div class="vaii-maps-controls">
             <button type="button" id="vaii-maps-locate">Locate me</button>
             <button type="button" id="vaii-maps-follow" aria-pressed="true">Disable follow</button>
-            <button type="button" id="vaii-maps-city-borders" aria-pressed="false">Show city borders</button>
             <label id="vaii-maps-nav-label" hidden><input type="checkbox" id="vaii-maps-nav-toggle"> Voice-guided live navigation</label>
             <select id="vaii-maps-mode" aria-label="Travel mode">
                 <option value="walking">Walking</option>
@@ -658,7 +657,7 @@ function createOverlay() {
         </div>
         <div id="vaii-maps-status" role="status" aria-live="polite">Allow precise location when prompted to show your location dot.</div>
         <div id="vaii-maps-wake-lock-status" role="status" aria-live="polite"></div>
-        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles and city administrative boundaries use OpenStreetMap data, not census estimates. Your blue location dot updates live only while VAII Maps is open and is not shared. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot updates live only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
+        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles and city administrative boundaries use OpenStreetMap data, not census estimates. At city-scale zoom, tap a map location to set it as your destination and show its city boundary. Your blue location dot updates live only while VAII Maps is open and is not shared. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot updates live only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
         <div id="vaii-maps-map" aria-label="OpenStreetMap"></div>
         <p id="vaii-maps-print-summary" hidden></p>
         <div class="vaii-maps-actions">
@@ -673,7 +672,6 @@ function createOverlay() {
         close: overlay.querySelector("#vaii-maps-close"),
         locate: overlay.querySelector("#vaii-maps-locate"),
         follow: overlay.querySelector("#vaii-maps-follow"),
-        cityBorders: overlay.querySelector("#vaii-maps-city-borders"),
         navLabel: overlay.querySelector("#vaii-maps-nav-label"),
         navToggle: overlay.querySelector("#vaii-maps-nav-toggle"),
         autoPrint: overlay.querySelector("#vaii-maps-auto-print"),
@@ -705,18 +703,6 @@ function createOverlay() {
         setMapStatus(followUserLocation
             ? "Map will follow your live location."
             : "Map follow is off. Your blue dot will keep updating.");
-    });
-    mapElements.cityBorders.addEventListener("click", () => {
-        cityBoundaryMode = !cityBoundaryMode;
-        cityBoundaryRequestId++;
-        if (cityBoundaryMode) {
-            followUserLocation = false;
-            updateFollowButton();
-        }
-        updateCityBoundaryButton();
-        setMapStatus(cityBoundaryMode
-            ? "Click a city name on the map to show its current OpenStreetMap boundary."
-            : "City boundary selection canceled.");
     });
     mapElements.saveFavorite.addEventListener("click", toggleFavorite);
     mapElements.destination.setAttribute("list", "vaii-maps-favorite-suggestions");
@@ -791,12 +777,6 @@ function updateFollowButton() {
     mapElements.follow.setAttribute("aria-pressed", String(followUserLocation));
 }
 
-function updateCityBoundaryButton() {
-    if (!mapElements?.cityBorders) return;
-    mapElements.cityBorders.textContent = cityBoundaryMode ? "Cancel city borders" : "Show city borders";
-    mapElements.cityBorders.setAttribute("aria-pressed", String(cityBoundaryMode));
-}
-
 function clearCityBoundary() {
     cityBoundaryLayer?.remove();
     cityBoundaryLayer = null;
@@ -808,7 +788,7 @@ async function showCityBoundaryAt(latitude, longitude) {
     setMapStatus("Finding the current city boundary from OpenStreetMap…");
     try {
         const boundary = await getCityBoundary(latitude, longitude);
-        if (requestId !== cityBoundaryRequestId || !cityBoundaryMode || overlay.hidden || !mapInstance) return;
+        if (requestId !== cityBoundaryRequestId || overlay.hidden || !mapInstance) return;
         const touchTarget = window.L.geoJSON(boundary.feature, {
             style: {
                 color: "#ffc857",
@@ -1508,9 +1488,7 @@ export function closeVAiiMaps() {
     addressSuggestions = [];
     releaseScreenWakeLock();
     stopLiveLocationTracking();
-    cityBoundaryMode = false;
     cityBoundaryRequestId++;
-    updateCityBoundaryButton();
     clearCityBoundary();
     contactLocationsRequestId++;
     unsubscribeContactLocations?.();
@@ -1539,9 +1517,7 @@ export async function openVAiiMaps() {
     mapElements.requestLocation.disabled = true;
     followUserLocation = true;
     updateFollowButton();
-    cityBoundaryMode = false;
     cityBoundaryRequestId++;
-    updateCityBoundaryButton();
     clearCityBoundary();
     mapElements.mode.value = preferences.mode;
     mapElements.autoPrint.checked = preferences.autoPrint;
@@ -1586,9 +1562,8 @@ export async function openVAiiMaps() {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             }).addTo(mapInstance);
             mapInstance.on("click", event => {
-                if (cityBoundaryMode) {
+                if (mapInstance.getZoom() <= CITY_BOUNDARY_MAX_SELECT_ZOOM) {
                     void showCityBoundaryAt(event.latlng.lat, event.latlng.lng);
-                    return;
                 }
                 setSelectedDestination({
                     label: "Selected map location",
