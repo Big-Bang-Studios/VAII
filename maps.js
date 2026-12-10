@@ -6,8 +6,8 @@ const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
 const MAX_PRINTABLE_ROUTE_STEPS = 10;
 const NOMINATIM_MIN_REQUEST_INTERVAL_MS = 1000;
-const MIN_CITY_BOUNDARY_ZOOM = 13;
-const CITY_BOUNDARY_MAX_SELECT_ZOOM = 11;
+const CITY_LABEL_MIN_ZOOM = 5;
+const CITY_LABEL_MAX_ZOOM = 11;
 
 let overlay = null;
 let mapElements = null;
@@ -36,6 +36,9 @@ let cityBoundaryRequestId = 0;
 let cityBoundaryRequestQueue = Promise.resolve();
 let lastNominatimRequestAt = 0;
 let cityBoundaryLayer = null;
+let cityNameMarkers = new Map();
+let cityNamesRequestId = 0;
+let cityNamesRefreshTimer = null;
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
@@ -510,6 +513,56 @@ export async function getCityBoundary(latitude, longitude, fetchImpl = fetch) {
     return { name: city.name, feature: matchingBoundaries[0] };
 }
 
+export async function searchCitiesInBounds(bounds, fetchImpl = fetch) {
+    const west = Number(bounds?.west);
+    const south = Number(bounds?.south);
+    const east = Number(bounds?.east);
+    const north = Number(bounds?.north);
+    if (![west, south, east, north].every(Number.isFinite) ||
+        west < -180 || east > 180 || west >= east ||
+        south < -90 || north > 90 || south >= north) {
+        throw new Error("A valid map view is required to find visible cities.");
+    }
+
+    const url = new URL("https://photon.komoot.io/api/");
+    url.searchParams.set("q", "city");
+    url.searchParams.append("osm_tag", "place:city");
+    url.searchParams.append("osm_tag", "place:town");
+    url.searchParams.set("bbox", [west, south, east, north].join(","));
+    url.searchParams.set("limit", "50");
+    url.searchParams.set("lang", "en");
+    const data = await fetchMapsJson(url, fetchImpl, "The city label service");
+    if (!Array.isArray(data?.features)) {
+        throw new Error("The city label service returned an invalid response.");
+    }
+    const seen = new Set();
+    return data.features.flatMap(feature => {
+        const coordinates = feature?.geometry?.coordinates;
+        const properties = feature?.properties;
+        const name = typeof properties?.name === "string" ? properties.name.trim() : "";
+        const longitude = coordinates?.[0];
+        const latitude = coordinates?.[1];
+        if (!name || properties.osm_key !== "place" ||
+            !["city", "town"].includes(properties.osm_value) ||
+            !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+            !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return [];
+        const key = properties.osm_id
+            ? `${properties.osm_key}/${properties.osm_id}`
+            : `${name.toLocaleLowerCase()}/${latitude}/${longitude}`;
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{
+            id: key,
+            name,
+            latitude,
+            longitude,
+            location: [properties.state, properties.country]
+                .filter(value => typeof value === "string" && value.trim())
+                .join(", ")
+        }];
+    });
+}
+
 export function parseDirectionsResponse(data) {
     const route = Array.isArray(data?.routes) ? data.routes[0] : null;
     const coordinates = route?.geometry?.coordinates;
@@ -604,6 +657,16 @@ function createOverlay() {
             #vaii-maps-warning { padding:9px; border:1px solid #9a6b22; border-radius:6px; color:#ffd58b; background:#382b18; line-height:1.4; }
             #vaii-maps-steps { overflow:visible; margin:0; padding-left:25px; color:#d5dde3; line-height:1.5; }
             #vaii-maps-steps li { padding:3px 0; overflow-wrap:anywhere; }
+            .vaii-city-name-icon { background:transparent; border:0; }
+            .vaii-city-name-button {
+                min-height:44px; padding:8px 12px; transform:translate(-50%,-50%);
+                border:1px solid #e8bb5b !important; border-radius:999px !important;
+                background:#17232c !important; color:#fff !important; font-weight:700;
+                white-space:nowrap; box-shadow:0 2px 8px #0009;
+            }
+            .vaii-city-name-button:hover,.vaii-city-name-button:focus-visible {
+                background:#39434a !important; outline:2px solid #fff; outline-offset:2px;
+            }
             @media (max-width:520px) {
                 #vaii-maps-overlay { gap:8px; padding:9px; padding-bottom:max(9px, env(safe-area-inset-bottom)); }
                 .vaii-maps-controls > *, .vaii-maps-actions > *, .vaii-maps-search > * { flex:1; min-width:0; }
@@ -658,7 +721,7 @@ function createOverlay() {
         </div>
         <div id="vaii-maps-status" role="status" aria-live="polite">Allow precise location when prompted to show your location dot.</div>
         <div id="vaii-maps-wake-lock-status" role="status" aria-live="polite"></div>
-        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles and city administrative boundaries use OpenStreetMap data, not census estimates. At city-scale zoom, tap a map location to set it as your destination and show its city boundary. Your blue location dot updates live only while VAII Maps is open and is not shared. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot updates live only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
+        <small class="vaii-maps-privacy" style="color:#9eabb5;">Map tiles, clickable city names, and city administrative boundaries use current OpenStreetMap data, not census estimates. Zoom to city scale and tap a city name to show its boundary. Your blue location dot updates live only while VAII Maps is open and is not shared. When you request directions, your current coordinates and destination are sent to public OpenStreetMap-based search and routing services. A contact's red location dot updates live only after they accept a request; shared coordinates are temporarily stored in VAII Firebase and access expires within 15 minutes.</small>
         <div id="vaii-maps-map" aria-label="OpenStreetMap"></div>
         <p id="vaii-maps-print-summary" hidden></p>
         <div class="vaii-maps-actions">
@@ -783,6 +846,78 @@ function clearCityBoundary() {
     cityBoundaryLayer = null;
 }
 
+function clearCityNameMarkers() {
+    cityNameMarkers.forEach(marker => marker.remove());
+    cityNameMarkers.clear();
+}
+
+async function updateCityNameMarkers() {
+    if (!mapInstance || !window.L || !overlay || overlay.hidden) return;
+    const zoom = mapInstance.getZoom();
+    const requestId = ++cityNamesRequestId;
+    if (zoom < CITY_LABEL_MIN_ZOOM || zoom > CITY_LABEL_MAX_ZOOM) {
+        clearCityNameMarkers();
+        return;
+    }
+
+    const bounds = mapInstance.getBounds();
+    const requestBounds = {
+        west: Math.max(-180, bounds.getWest()),
+        south: Math.max(-90, bounds.getSouth()),
+        east: Math.min(180, bounds.getEast()),
+        north: Math.min(90, bounds.getNorth())
+    };
+    if (requestBounds.west >= requestBounds.east || requestBounds.south >= requestBounds.north) {
+        clearCityNameMarkers();
+        return;
+    }
+
+    clearCityNameMarkers();
+    try {
+        const cities = await searchCitiesInBounds(requestBounds);
+        if (requestId !== cityNamesRequestId || overlay.hidden || !mapInstance ||
+            mapInstance.getZoom() < CITY_LABEL_MIN_ZOOM ||
+            mapInstance.getZoom() > CITY_LABEL_MAX_ZOOM) return;
+        cities.forEach(city => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "vaii-city-name-button";
+            button.textContent = city.name;
+            button.setAttribute("aria-label", `Show ${city.name} city boundary`);
+            if (city.location) button.title = `${city.name}, ${city.location}`;
+            button.addEventListener("click", event => {
+                event.preventDefault();
+                event.stopPropagation();
+                window.L.DomEvent.stopPropagation(event);
+                void showCityBoundaryAt(city.latitude, city.longitude);
+            });
+            const icon = window.L.divIcon({
+                className: "vaii-city-name-icon",
+                html: button,
+                iconSize: [1, 1],
+                iconAnchor: [0, 0]
+            });
+            const marker = window.L.marker([city.latitude, city.longitude], {
+                icon,
+                keyboard: true,
+                title: city.name
+            }).addTo(mapInstance);
+            cityNameMarkers.set(city.id, marker);
+        });
+    } catch (error) {
+        if (requestId === cityNamesRequestId && !overlay.hidden) {
+            setMapStatus(`Could not load clickable city names: ${error.message}`, true);
+        }
+    }
+}
+
+function scheduleCityNameRefresh() {
+    window.clearTimeout(cityNamesRefreshTimer);
+    cityNamesRefreshTimer = window.setTimeout(() => {
+        void updateCityNameMarkers();
+    }, 250);
+}
+
 async function showCityBoundaryAt(latitude, longitude) {
     const requestId = ++cityBoundaryRequestId;
     clearCityBoundary();
@@ -799,6 +934,10 @@ async function showCityBoundaryAt(latitude, longitude) {
                 fillOpacity: 0.01
             }
         });
+        touchTarget.on("click", event => {
+            window.L.DomEvent.stopPropagation(event.originalEvent);
+            void showCityBoundaryAt(event.latlng.lat, event.latlng.lng);
+        });
         const visibleBoundary = window.L.geoJSON(boundary.feature, {
             style: {
                 color: "#ffc857",
@@ -810,13 +949,7 @@ async function showCityBoundaryAt(latitude, longitude) {
             interactive: false
         });
         cityBoundaryLayer = window.L.featureGroup([touchTarget, visibleBoundary]).addTo(mapInstance);
-        mapInstance.fitBounds(cityBoundaryLayer.getBounds(), {
-            padding: [24, 24],
-            maxZoom: MIN_CITY_BOUNDARY_ZOOM
-        });
-        if (mapInstance.getZoom() < MIN_CITY_BOUNDARY_ZOOM) {
-            mapInstance.setZoom(MIN_CITY_BOUNDARY_ZOOM);
-        }
+        mapInstance.panTo(cityBoundaryLayer.getBounds().getCenter());
         setMapStatus(`Showing the current OpenStreetMap administrative boundary for ${boundary.name}.`);
     } catch (error) {
         if (requestId === cityBoundaryRequestId && !overlay.hidden) {
@@ -1495,6 +1628,9 @@ export function closeVAiiMaps() {
     addressSuggestions = [];
     releaseScreenWakeLock();
     stopLiveLocationTracking();
+    window.clearTimeout(cityNamesRefreshTimer);
+    cityNamesRequestId++;
+    clearCityNameMarkers();
     cityBoundaryRequestId++;
     clearCityBoundary();
     contactLocationsRequestId++;
@@ -1569,9 +1705,6 @@ export async function openVAiiMaps() {
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             }).addTo(mapInstance);
             mapInstance.on("click", event => {
-                if (mapInstance.getZoom() <= CITY_BOUNDARY_MAX_SELECT_ZOOM) {
-                    void showCityBoundaryAt(event.latlng.lat, event.latlng.lng);
-                }
                 setSelectedDestination({
                     label: "Selected map location",
                     latitude: event.latlng.lat,
@@ -1580,8 +1713,10 @@ export async function openVAiiMaps() {
                 });
                 setMapStatus("Map point selected as the destination. Save it as a favorite or get directions.");
             });
+            mapInstance.on("moveend", scheduleCityNameRefresh);
         }
         setTimeout(() => mapInstance?.invalidateSize(), 0);
+        scheduleCityNameRefresh();
         void loadContactLocations();
 
         const result = await locationPromise;

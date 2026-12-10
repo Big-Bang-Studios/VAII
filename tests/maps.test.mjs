@@ -15,6 +15,7 @@ const {
     isDeveloperModeEnabled,
     parseDirectionsResponse,
     removeFavoritePlace,
+    searchCitiesInBounds,
     searchLocationSuggestions,
     saveFavoritePlace,
     saveMapsPreferences,
@@ -225,6 +226,86 @@ test("city boundary lookup rejects locations without a valid administrative poly
         })),
         /No city was found/
     );
+});
+
+test("city names are loaded as clickable OSM city and town locations inside the map view", async () => {
+    let requestedUrl;
+    const cities = await searchCitiesInBounds({
+        west: -74.1,
+        south: 40.5,
+        east: -73.7,
+        north: 40.9
+    }, async url => {
+        requestedUrl = new URL(url);
+        return {
+            ok: true,
+            async json() {
+                return {
+                    features: [
+                        {
+                            properties: {
+                                name: "New York",
+                                osm_key: "place",
+                                osm_value: "city",
+                                osm_id: 1,
+                                state: "New York",
+                                country: "United States"
+                            },
+                            geometry: { type: "Point", coordinates: [-74.006, 40.7128] }
+                        },
+                        {
+                            properties: {
+                                name: "Union City",
+                                osm_key: "place",
+                                osm_value: "town",
+                                osm_id: 2
+                            },
+                            geometry: { type: "Point", coordinates: [-74.02, 40.78] }
+                        },
+                        {
+                            properties: {
+                                name: "Not a city",
+                                osm_key: "amenity",
+                                osm_value: "school",
+                                osm_id: 3
+                            },
+                            geometry: { type: "Point", coordinates: [-74, 40.7] }
+                        },
+                        {
+                            properties: {
+                                name: "Invalid coordinates",
+                                osm_key: "place",
+                                osm_value: "city",
+                                osm_id: 4
+                            },
+                            geometry: { type: "Point", coordinates: [181, 40.7] }
+                        }
+                    ]
+                };
+            }
+        };
+    });
+
+    assert.equal(requestedUrl.searchParams.get("q"), "city");
+    assert.deepEqual(requestedUrl.searchParams.getAll("osm_tag"), ["place:city", "place:town"]);
+    assert.equal(requestedUrl.searchParams.get("bbox"), "-74.1,40.5,-73.7,40.9");
+    assert.deepEqual(cities, [
+        {
+            id: "place/1",
+            name: "New York",
+            latitude: 40.7128,
+            longitude: -74.006,
+            location: "New York, United States"
+        },
+        {
+            id: "place/2",
+            name: "Union City",
+            latitude: 40.78,
+            longitude: -74.02,
+            location: ""
+        }
+    ]);
+    await assert.rejects(searchCitiesInBounds({ west: -181, south: -90, east: 180, north: 90 }), /valid map view/);
 });
 
 test("directions use OpenStreetMap walking and driving routers", () => {
