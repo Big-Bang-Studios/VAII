@@ -647,6 +647,8 @@ function createOverlay() {
             .vaii-maps-header,.vaii-maps-controls,.vaii-maps-search,.vaii-maps-actions { display:flex; align-items:center; gap:8px; }
             .vaii-maps-header { justify-content:space-between; }
             .vaii-maps-controls,.vaii-maps-actions { flex-wrap:wrap; }
+            .vaii-maps-nav-control { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:40px; }
+            .vaii-maps-nav-control input { flex:0 0 auto; margin:0; }
             .vaii-maps-preferences { display:flex; flex-wrap:wrap; gap:12px; }
             .vaii-maps-preferences label { display:flex; align-items:center; gap:6px; }
             .vaii-maps-preferences select { max-width:100%; border:1px solid #536a7c; border-radius:6px; padding:7px; background:#17232c; color:#fff; }
@@ -674,6 +676,7 @@ function createOverlay() {
                 #vaii-maps-overlay { gap:8px; padding:9px; padding-bottom:max(9px, env(safe-area-inset-bottom)); }
                 .vaii-maps-controls > *, .vaii-maps-actions > *, .vaii-maps-search > * { flex:1; min-width:0; }
                 .vaii-maps-controls label { flex-basis:100%; }
+                .vaii-maps-controls .vaii-maps-nav-control { width:100%; }
                 #vaii-maps-map { height:38vh; min-height:210px; }
             }
             @media print {
@@ -696,7 +699,10 @@ function createOverlay() {
         <div class="vaii-maps-controls">
             <button type="button" id="vaii-maps-locate">Locate me</button>
             <button type="button" id="vaii-maps-follow" aria-pressed="true">Disable follow</button>
-            <label id="vaii-maps-nav-label" hidden><input type="checkbox" id="vaii-maps-nav-toggle"> Voice-guided live navigation</label>
+            <label id="vaii-maps-nav-label" class="vaii-maps-nav-control" hidden>
+                <span>Voice-guided live navigation</span>
+                <input type="checkbox" id="vaii-maps-nav-toggle">
+            </label>
             <select id="vaii-maps-mode" aria-label="Travel mode">
                 <option value="walking">Walking</option>
                 <option value="driving">Driving</option>
