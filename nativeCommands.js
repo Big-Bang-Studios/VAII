@@ -32,6 +32,7 @@ const COMMANDS = [
     { aliases: ["isbn", "bookisbn", "lookup isbn"], syntax: "isbn [ISBN-10 or ISBN-13]", examples: ["isbn 9780140328721"], mode: "optional" },
     { aliases: ["whereami", "locate", "my location"], syntax: "whereami", examples: ["whereami", "locate"], mode: "none" },
     { aliases: ["chuck", "chucknorris", "chuck norris joke"], syntax: "chuck", examples: ["chuck"], mode: "none" },
+    { aliases: ["mars", "rover", "curiosity", "perseverance", "percy"], syntax: "mars [optional rover]", examples: ["mars", "mars perseverance", "rover curiosity"], mode: "optional" },
     { aliases: ["crypto", "coin", "token"], syntax: "crypto [symbol]", examples: ["crypto BTC", "coin ETH"], mode: "argument" },
     { aliases: ["status", "servicestatus", "service status"], syntax: "status [provider]", examples: ["status github", "status cloudflare"], mode: "optional" },
     { aliases: ["airquality", "aqi", "air quality"], syntax: "airquality [city]", examples: ["airquality Tokyo", "aqi Los Angeles"], mode: "argument" },
@@ -77,7 +78,8 @@ const COMMANDS = [
     { aliases: ["school", "vaii school", "classroom"], syntax: "school", examples: ["school", "vaii school"], mode: "none" },
     { aliases: ["map", "map of", "show map", "show me a map of", "show a map of"], syntax: "map of [place]", examples: ["map of Tokyo", "show me a map of Paris"], mode: "argument" },
     { aliases: ["time in", "clock", "current time in", "the current time in", "what time is it in"], syntax: "time in [city]", examples: ["time in London", "what time is it in Tokyo"], mode: "argument" },
-    { aliases: ["sunrise", "sunset", "sunrise time", "sunset time"], syntax: "[sunrise|sunset] [optional city]", examples: ["sunrise", "sunset in Tokyo"], mode: "optional" }
+    { aliases: ["sunrise", "sunset", "sunrise time", "sunset time"], syntax: "[sunrise|sunset] [optional city]", examples: ["sunrise", "sunset in Tokyo"], mode: "optional" },
+    { aliases: ["solar"], syntax: "solar [city]", examples: ["solar Paris"], mode: "argument" }
 ];
 
 const aliasEntries = COMMANDS.flatMap(command =>
@@ -96,6 +98,7 @@ for (const alias of ["sunrise", "sunset", "time in", "map of", "show map", "wher
     COMMAND_REWRITES.set(alias, alias);
 }
 for (const alias of ["html", "editor", "htmleditor"]) COMMAND_REWRITES.set(alias, alias);
+for (const alias of ["mars", "rover", "curiosity", "perseverance", "percy", "solar"]) COMMAND_REWRITES.set(alias, alias);
 
 const COMMAND_REWRITES_OVERRIDES = new Map([
     ["currency", "convert"], ["exchange", "convert"], ["fx", "convert"],

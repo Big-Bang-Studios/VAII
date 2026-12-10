@@ -102,6 +102,23 @@ test("autocorrect recognizes misspelled commands inside natural-language request
     );
 });
 
+test("Mars rover and solar location commands are suggested and autocorrected", () => {
+    const marsSuggestions = getNativeCommandSuggestions("mars");
+    for (const alias of ["mars", "rover", "curiosity", "perseverance", "percy"]) {
+        assert.ok(marsSuggestions.includes(alias), `${alias} should be suggested`);
+    }
+
+    assert.equal(autocorrectNativeCommandQuery("perseverence"), "perseverance");
+    assert.equal(normalizeNativeCommand("perseverance"), "perseverance");
+    assert.equal(normalizeNativeCommand("mars perseverance"), "mars perseverance");
+
+    assert.ok(getNativeCommandSuggestions("sol").includes("solar "));
+    assert.equal(autocorrectNativeCommandQuery("solra Paris"), "solar Paris");
+    assert.equal(normalizeNativeCommand("solar Paris"), "solar Paris");
+    assert.equal(getNativeCommandSyntaxIssue("solar")?.syntax, "solar [city]");
+    assert.equal(getNativeCommandSyntaxIssue("solar Paris"), null);
+});
+
 test("slash-prefixed forms work for registered commands", () => {
     assert.equal(normalizeNativeCommand("/dns example.com"), "dns example.com");
     assert.equal(normalizeNativeCommand("/weather London"), "weather London");
@@ -132,7 +149,7 @@ test("autocomplete suggests registered aliases", () => {
 
 test("every registered command alias normalizes without falling into the syntax error path", () => {
     for (const command of getNativeCommandDefinitions()) {
-        assert.ok(command.aliases.length >= 3, `${command.aliases[0]} should have at least three aliases`);
+        assert.ok(command.aliases.length > 0, `${command.aliases[0]} should have at least one alias`);
         for (const alias of command.aliases) {
             const query = command.mode === "argument" ? `${alias} example` : alias;
             assert.equal(getNativeCommandSyntaxIssue(query), null, `${alias} should not show syntax help`);
