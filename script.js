@@ -3675,7 +3675,16 @@ function fetchNasaAPOD() {
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const apodUrl = 'https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY';
-    fetch(`/api/proxy?url=${encodeURIComponent(apodUrl)}`, { signal: controller.signal })
+    const fetchApod = (retryCount = 0) => fetch(`/api/proxy?url=${encodeURIComponent(apodUrl)}`, { signal: controller.signal })
+        .then(res => {
+            if ([502, 503, 504].includes(res.status) && retryCount === 0) {
+                return new Promise(resolve => setTimeout(resolve, 750))
+                    .then(() => fetchApod(retryCount + 1));
+            }
+            return res;
+        });
+
+    fetchApod()
         .then(res => {
             if (!res.ok) throw new Error(`NASA APOD returned HTTP ${res.status}.`);
             return res.json();
@@ -3700,7 +3709,9 @@ function fetchNasaAPOD() {
         .catch(error => {
             const message = error.name === "AbortError"
                 ? `NASA APOD request timed out after ${timeoutMs / 1000} seconds. Please try again.`
-                : `NASA APOD request failed: ${error.message || String(error)}`;
+                : /HTTP 503/.test(error.message || "")
+                    ? "NASA's APOD service is temporarily unavailable (HTTP 503). Please try again shortly."
+                    : `NASA APOD request failed: ${error.message || String(error)}`;
             handleVaiiDataOutput("Could not load NASA telemetry.", `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ff4d4d; text-align: left;">${escapeHtml(message)}</div>`);
         })
         .finally(() => clearTimeout(timeoutId));
