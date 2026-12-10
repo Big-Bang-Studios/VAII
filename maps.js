@@ -6,8 +6,8 @@ const LEAFLET_VERSION = "1.9.4";
 const DEFAULT_MAP_CENTER = [20, 0];
 const MAX_PRINTABLE_ROUTE_STEPS = 10;
 const NOMINATIM_MIN_REQUEST_INTERVAL_MS = 1000;
-const CITY_LABEL_MIN_ZOOM = 5;
-const CITY_LABEL_MAX_ZOOM = 11;
+const CITY_LABEL_MIN_ZOOM = 3;
+const CITY_LABEL_MAX_ZOOM = 15;
 
 let overlay = null;
 let mapElements = null;
@@ -659,13 +659,16 @@ function createOverlay() {
             #vaii-maps-steps li { padding:3px 0; overflow-wrap:anywhere; }
             .vaii-city-name-icon { background:transparent; border:0; }
             .vaii-city-name-button {
-                min-height:44px; padding:8px 12px; transform:translate(-50%,-50%);
-                border:1px solid #e8bb5b !important; border-radius:999px !important;
-                background:#17232c !important; color:#fff !important; font-weight:700;
-                white-space:nowrap; box-shadow:0 2px 8px #0009;
+                min-width:44px; min-height:44px; padding:8px 10px; transform:translate(-50%,-50%);
+                border:0 !important; border-radius:4px !important;
+                background:transparent !important; color:#51483d !important;
+                font:600 13px/1.2 Arial,sans-serif !important;
+                text-align:center; white-space:nowrap;
+                text-shadow:-1px -1px #fff,1px -1px #fff,-1px 1px #fff,1px 1px #fff,0 0 3px #fff;
+                box-shadow:none !important;
             }
             .vaii-city-name-button:hover,.vaii-city-name-button:focus-visible {
-                background:#39434a !important; outline:2px solid #fff; outline-offset:2px;
+                background:#ffffff88 !important; outline:1px solid #51483d; outline-offset:-2px;
             }
             @media (max-width:520px) {
                 #vaii-maps-overlay { gap:8px; padding:9px; padding-bottom:max(9px, env(safe-area-inset-bottom)); }
