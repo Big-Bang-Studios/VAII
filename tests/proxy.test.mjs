@@ -79,3 +79,35 @@ test("Nominatim proxy requests identify VAII Maps", async () => {
         globalThis.fetch = originalFetch;
     }
 });
+
+test("WordPress salts proxy uses the fixed upstream and disables caching", async () => {
+    const originalFetch = globalThis.fetch;
+    let requestedUrl;
+    let requestOptions;
+    const salts = [
+        "AUTH_KEY", "SECURE_AUTH_KEY", "LOGGED_IN_KEY", "NONCE_KEY",
+        "AUTH_SALT", "SECURE_AUTH_SALT", "LOGGED_IN_SALT", "NONCE_SALT"
+    ].map(name => `define('${name}', 'test-value');`).join("\n");
+    globalThis.fetch = async (url, options) => {
+        requestedUrl = String(url);
+        requestOptions = options;
+        return { ok: true, text: async () => salts };
+    };
+
+    try {
+        const response = createResponse();
+        await proxyHandler({
+            method: "GET",
+            headers: { origin: "https://vaii-two.vercel.app" },
+            query: { action: "wp_salts" }
+        }, response);
+
+        assert.equal(response.statusCode, 200);
+        assert.deepEqual(response.body, { salts });
+        assert.equal(requestedUrl, "https://api.wordpress.org/secret-key/1.1/salt/");
+        assert.equal(requestOptions.cache, "no-store");
+        assert.equal(response.headers["Cache-Control"], "no-store, private");
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});

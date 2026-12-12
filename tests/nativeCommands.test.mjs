@@ -35,6 +35,22 @@ test("native command aliases normalize to supported command syntax", () => {
     assert.equal(normalizeNativeCommand("where is the iss"), "where is the iss");
 });
 
+test("WordPress dashboard and features normalize as separate commands", () => {
+    assert.equal(normalizeNativeCommand("wp"), "wp");
+    assert.equal(normalizeNativeCommand("wp plugin WooCommerce"), "wp plugin WooCommerce");
+    assert.equal(normalizeNativeCommand("plugin lookup WooCommerce"), "wp plugin WooCommerce");
+    assert.equal(normalizeNativeCommand("wp theme Astra"), "wp theme Astra");
+    assert.equal(normalizeNativeCommand("wp posts techcrunch.com"), "wp posts techcrunch.com");
+    assert.equal(normalizeNativeCommand("wp site example.wordpress.com"), "wp site example.wordpress.com");
+    assert.equal(normalizeNativeCommand("wp oembed https://example.com/post"), "wp oembed https://example.com/post");
+    assert.equal(normalizeNativeCommand("wp salts"), "wp salts");
+    assert.equal(normalizeNativeCommand("gravatar name@example.com"), "gravatar name@example.com");
+    assert.equal(getNativeCommandSyntaxIssue("wp"), null);
+    assert.equal(getNativeCommandSyntaxIssue("wp plugin")?.syntax, "wp plugin [plugin name]");
+    assert.equal(getNativeCommandSyntaxIssue("wp plugin name"), null);
+    assert.equal(getNativeCommandSyntaxIssue("wp salts now")?.syntax, "wp salts");
+});
+
 test("natural-language aliases execute the matching dictionary, weather, time, and joke commands", () => {
     assert.equal(normalizeNativeCommand("meaning of ephemeral"), "define ephemeral");
     assert.equal(normalizeNativeCommand("definition of serendipity"), "define serendipity");

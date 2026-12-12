@@ -17,6 +17,15 @@ import { launchTerminalSandbox } from "./terminal.js";
 import { resolveCryptoAsset } from "./crypto.js";
 import { normalizeNasaApodResponse } from "./nasaApod.js";
 import {
+    buildWordPressComSiteUrls,
+    buildWordPressDirectoryInfoUrl,
+    buildWordPressDirectorySearchUrl,
+    buildWordPressOembedUrl,
+    buildWordPressPostsUrls,
+    findWordPressDirectoryMatch,
+    hashGravatarEmail
+} from "./wordpress.js";
+import {
     configureContactChat,
     getActiveContactLocationShares,
     getSavedChatContacts,
@@ -283,7 +292,7 @@ function bindCopyButtons() {
             } catch (err) {
                 console.error("Could not copy value to clipboard:", err);
                 if (message) {
-                    message.textContent = "Clipboard access failed. Select and copy the link manually.";
+                    message.textContent = "Clipboard access failed. Select and copy the value manually.";
                     message.style.color = "#ff9a9a";
                 }
             }
@@ -1116,6 +1125,280 @@ async function handleNpmQuery(pkgName) {
         handleVaiiDataOutput(`npm package ${data.name} v${latestVer}`, html);
     } catch (e) {
         handleVaiiDataOutput(`Package "${cleanPkg}" not found on npm.`, `<div style="color:#ff4d4d;">No npm package named "${cleanPkg}".</div>`);
+    }
+}
+
+function handleWordPressDashboard() {
+    handleVaiiDataOutput("WordPress tools", `
+        <div style="background:#181818;border:1px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+            <div style="font-size:.75rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">WordPress public tools · no API key</div>
+            <div style="display:grid;gap:8px;margin-top:12px;font-size:.86rem;">
+                <div><code>wp plugin [name]</code> — plugin ratings, installs, version, downloads</div>
+                <div><code>wp theme [name]</code> — theme ratings, version, downloads</div>
+                <div><code>wp posts [site]</code> — recent public posts from a WordPress site</div>
+                <div><code>wp site [site]</code> — WordPress.com / Jetpack site information</div>
+                <div><code>wp oembed [post URL]</code> — rich preview for a WordPress post</div>
+                <div><code>wp salts</code> — generate WordPress security salts</div>
+                <div><code>gravatar [email]</code> — look up a public Gravatar profile</div>
+            </div>
+        </div>
+    `);
+}
+
+function formatWordPressCount(value) {
+    if (value === null || value === undefined || value === "") return "Not listed";
+    const count = Number(value);
+    return Number.isFinite(count) && count >= 0 ? count.toLocaleString("en-US") : "Not listed";
+}
+
+function safeWordPressLink(value) {
+    if (typeof value !== "string") return "";
+    try {
+        const url = new URL(value);
+        return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+    } catch {
+        return "";
+    }
+}
+
+async function fetchWordPressJson(url, serviceName) {
+    const response = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!response.ok) throw new Error(`${serviceName} returned HTTP ${response.status}.`);
+    return response.json();
+}
+
+function showWordPressError(title, error) {
+    console.error(`${title} failed:`, error);
+    handleVaiiDataOutput(title, `<div style="color:#ff7373;padding:12px;">${escapeHtml(error.message || String(error))}</div>`);
+}
+
+function handleWordPressDirectoryQuery(type, searchTerm) {
+    const cleanSearch = searchTerm.trim();
+    const label = type === "plugin" ? "WordPress plugin" : "WordPress theme";
+    const collectionName = type === "plugin" ? "plugins" : "themes";
+    const directoryUrl = type === "plugin"
+        ? `https://wordpress.org/plugins/`
+        : `https://wordpress.org/themes/`;
+
+    handleVaiiDataOutput(`${label} lookup`, `<div style="color:#55a8ce;padding:12px;">Searching the WordPress ${collectionName} directory for ${escapeHtml(cleanSearch)}...</div>`);
+    (async () => {
+        try {
+            const searchData = await fetchWordPressJson(
+                buildWordPressDirectorySearchUrl(type, cleanSearch),
+                "WordPress directory search"
+            );
+            const match = findWordPressDirectoryMatch(searchData[collectionName], cleanSearch);
+            if (!match?.slug) throw new Error(`No WordPress ${type} matched "${cleanSearch}".`);
+
+            const item = await fetchWordPressJson(
+                buildWordPressDirectoryInfoUrl(type, match.slug),
+                "WordPress directory details"
+            );
+            const rating = Number(item.rating);
+            const stars = item.rating !== null && item.rating !== undefined && Number.isFinite(rating)
+                ? `${(rating / 20).toFixed(1)} / 5`
+                : "Not rated";
+            const listingUrl = `${directoryUrl}${encodeURIComponent(item.slug || match.slug)}/`;
+            const description = stripHtml(item.short_description || item.description || "").trim();
+            const metrics = type === "plugin"
+                ? `<div>Active installs: <strong>${formatWordPressCount(item.active_installs)}</strong></div>`
+                : "";
+            const card = `
+                <div style="background:#181818;border:1px solid #21759b;border-left:4px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+                    <div style="font-size:.72rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">WordPress ${type} directory</div>
+                    <div style="font-size:1.15rem;font-weight:bold;margin:5px 0;">${escapeHtml(item.name || match.name)}</div>
+                    <div style="font-size:.84rem;color:#bbb;line-height:1.45;">${escapeHtml(description.slice(0, 360))}${description.length > 360 ? "…" : ""}</div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;font-size:.82rem;">
+                        <div>Rating: <strong>${escapeHtml(stars)}</strong>${item.num_ratings ? ` (${formatWordPressCount(item.num_ratings)} ratings)` : ""}</div>
+                        ${metrics}
+                        <div>Version: <strong>${escapeHtml(item.version || "Not listed")}</strong></div>
+                        <div>Downloads: <strong>${formatWordPressCount(item.downloaded)}</strong></div>
+                        <div>Updated: <strong>${escapeHtml(item.last_updated || "Not listed")}</strong></div>
+                    </div>
+                    <a href="${escapeHtml(listingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:12px;color:#7dc7e8;">View in WordPress directory ↗</a>
+                </div>
+            `;
+            handleVaiiDataOutput(`${item.name || match.name} WordPress ${type}`, card);
+        } catch (error) {
+            showWordPressError(`${label} lookup failed`, error);
+        }
+    })();
+}
+
+async function handleWordPressPostsQuery(site) {
+    const cleanSite = site.trim();
+    handleVaiiDataOutput("WordPress recent posts", `<div style="color:#55a8ce;padding:12px;">Loading recent public posts from ${escapeHtml(cleanSite)}...</div>`);
+    try {
+        const urls = buildWordPressPostsUrls(cleanSite);
+        let posts = null;
+        const errors = [];
+        for (const url of urls) {
+            try {
+                const data = await fetchWordPressJson(url, "WordPress posts API");
+                posts = Array.isArray(data) ? data : data.posts;
+                if (!Array.isArray(posts)) throw new Error("The site returned an unexpected posts response.");
+                break;
+            } catch (error) {
+                errors.push(error.message || String(error));
+            }
+        }
+        if (!posts) throw new Error(`Could not load public posts. ${errors.join(" / ")}`);
+        if (posts.length === 0) {
+            handleVaiiDataOutput("No public WordPress posts", `<div style="color:#bbb;padding:12px;">No public posts were found for ${escapeHtml(cleanSite)}.</div>`);
+            return;
+        }
+
+        const rows = posts.slice(0, 5).map(post => {
+            const title = stripHtml(post.title?.rendered || post.title || "Untitled").trim() || "Untitled";
+            const excerpt = stripHtml(post.excerpt?.rendered || post.excerpt || "").trim();
+            const link = safeWordPressLink(post.link || post.URL);
+            const date = post.date ? new Date(post.date) : null;
+            const dateLabel = date && !Number.isNaN(date.getTime())
+                ? date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })
+                : "";
+            return `<article style="border-top:1px solid #303030;padding:10px 0;">
+                <div style="font-size:.72rem;color:#888;">${escapeHtml(dateLabel)}</div>
+                <strong style="display:block;margin:3px 0;">${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" style="color:#d8f3ff;text-decoration:none;">${escapeHtml(title)}</a>` : escapeHtml(title)}</strong>
+                ${excerpt ? `<div style="font-size:.8rem;color:#aaa;line-height:1.4;">${escapeHtml(excerpt.slice(0, 280))}${excerpt.length > 280 ? "…" : ""}</div>` : ""}
+            </article>`;
+        }).join("");
+        handleVaiiDataOutput(`Latest WordPress posts from ${cleanSite}`, `
+            <div style="background:#181818;border:1px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+                <div style="font-size:.72rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">Recent public posts · ${escapeHtml(cleanSite)}</div>
+                ${rows}
+            </div>
+        `);
+    } catch (error) {
+        showWordPressError("WordPress posts lookup failed", error);
+    }
+}
+
+async function handleWordPressComSiteQuery(site) {
+    const cleanSite = site.trim();
+    handleVaiiDataOutput("WordPress.com site lookup", `<div style="color:#55a8ce;padding:12px;">Looking up ${escapeHtml(cleanSite)}...</div>`);
+    try {
+        const urls = buildWordPressComSiteUrls(cleanSite);
+        const siteData = await fetchWordPressJson(urls.siteUrl, "WordPress.com public API");
+        if (siteData.is_private || siteData.is_deleted) {
+            throw new Error("This site is private, deleted, or unavailable through the public API.");
+        }
+
+        let postCount = "Not available";
+        let postCountError = "";
+        try {
+            const postsData = await fetchWordPressJson(urls.postsUrl, "WordPress.com posts API");
+            postCount = formatWordPressCount(postsData.found ?? siteData.posts_count);
+        } catch (error) {
+            console.error("Could not retrieve WordPress.com post count:", error);
+            postCountError = `<div style="font-size:.75rem;color:#ffb36b;margin-top:5px;">Post count unavailable: ${escapeHtml(error.message || String(error))}</div>`;
+        }
+
+        const siteUrl = safeWordPressLink(siteData.URL);
+        const icon = safeWordPressLink(siteData.icon?.img);
+        const card = `
+            <div style="background:#181818;border:1px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+                <div style="display:flex;align-items:center;gap:12px;">
+                    ${icon ? `<img src="${escapeHtml(icon)}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:10px;">` : ""}
+                    <div><div style="font-size:.72rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">WordPress.com / Jetpack public site</div>
+                    <strong style="font-size:1.1rem;">${escapeHtml(siteData.name || cleanSite)}</strong></div>
+                </div>
+                <div style="font-size:.86rem;color:#bbb;line-height:1.45;margin-top:10px;">${escapeHtml(siteData.description || "No public description.")}</div>
+                <div style="font-size:.82rem;color:#aaa;margin-top:10px;">Public posts: <strong style="color:#fff;">${escapeHtml(postCount)}</strong></div>
+                ${postCountError}
+                ${siteUrl ? `<a href="${escapeHtml(siteUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:10px;color:#7dc7e8;">Visit site ↗</a>` : ""}
+            </div>
+        `;
+        handleVaiiDataOutput(`${siteData.name || cleanSite} WordPress.com site`, card);
+    } catch (error) {
+        showWordPressError("WordPress.com site lookup failed", error);
+    }
+}
+
+async function handleWordPressOembedQuery(postUrl) {
+    handleVaiiDataOutput("WordPress oEmbed preview", `<div style="color:#55a8ce;padding:12px;">Building a rich preview...</div>`);
+    try {
+        const { postUrl: safePostUrl, endpointUrl } = buildWordPressOembedUrl(postUrl);
+        const data = await fetchWordPressJson(endpointUrl, "WordPress oEmbed endpoint");
+        const title = stripHtml(data.title || data.author_name || "WordPress post").trim();
+        const provider = stripHtml(data.provider_name || new URL(safePostUrl).hostname).trim();
+        const thumbnail = safeWordPressLink(data.thumbnail_url);
+        const author = stripHtml(data.author_name || "").trim();
+        const card = `
+            <div style="background:#181818;border:1px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+                <div style="font-size:.72rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">WordPress oEmbed preview · ${escapeHtml(provider)}</div>
+                ${thumbnail ? `<img src="${escapeHtml(thumbnail)}" alt="" style="display:block;width:100%;max-height:240px;object-fit:cover;border-radius:8px;margin:10px 0;">` : ""}
+                <strong style="font-size:1.05rem;">${escapeHtml(title)}</strong>
+                ${author ? `<div style="font-size:.8rem;color:#999;margin-top:5px;">By ${escapeHtml(author)}</div>` : ""}
+                <a href="${escapeHtml(safePostUrl)}" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:10px;color:#7dc7e8;overflow-wrap:anywhere;">Open original post ↗</a>
+            </div>
+        `;
+        handleVaiiDataOutput(`${title} · ${provider}`, card);
+    } catch (error) {
+        showWordPressError("WordPress oEmbed preview failed", error);
+    }
+}
+
+async function handleGravatarQuery(email) {
+    handleVaiiDataOutput("Gravatar profile lookup", `<div style="color:#55a8ce;padding:12px;">Looking for a public Gravatar profile...</div>`);
+    try {
+        const hash = await hashGravatarEmail(email);
+        const avatarUrl = `https://gravatar.com/avatar/${hash}?s=160&d=identicon`;
+        const response = await fetch(`https://api.gravatar.com/v3/profiles/${hash}`, {
+            headers: { Accept: "application/json" }
+        });
+        let profile = null;
+        if (response.status !== 404) {
+            if (!response.ok) throw new Error(`Gravatar returned HTTP ${response.status}.`);
+            profile = await response.json();
+        }
+
+        const profileUrl = safeWordPressLink(profile?.profile_url);
+        const publicAvatar = safeWordPressLink(profile?.avatar_url) || avatarUrl;
+        const name = stripHtml(profile?.display_name || "").trim();
+        const details = [
+            profile?.location && `<div>Location: ${escapeHtml(profile.location)}</div>`,
+            profile?.job_title && `<div>Role: ${escapeHtml(profile.job_title)}</div>`,
+            profile?.company && `<div>Organization: ${escapeHtml(profile.company)}</div>`
+        ].filter(Boolean).join("");
+        const description = stripHtml(profile?.description || "").trim();
+        const card = `
+            <div style="display:flex;gap:14px;align-items:flex-start;background:#181818;border:1px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+                <img src="${escapeHtml(publicAvatar)}" alt="" style="width:80px;height:80px;object-fit:cover;border-radius:50%;">
+                <div style="min-width:0;">
+                    <div style="font-size:.72rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">Gravatar · public profile</div>
+                    <strong style="display:block;font-size:1.05rem;margin:5px 0;">${escapeHtml(name || (profile ? "Gravatar profile" : "No public profile found"))}</strong>
+                    ${details ? `<div style="font-size:.8rem;color:#aaa;line-height:1.5;">${details}</div>` : ""}
+                    ${description ? `<div style="font-size:.84rem;color:#ccc;line-height:1.45;margin-top:7px;">${escapeHtml(description)}</div>` : ""}
+                    ${profileUrl ? `<a href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:9px;color:#7dc7e8;">Open public profile ↗</a>` : ""}
+                    ${!profile ? `<div style="font-size:.8rem;color:#999;">This email has no public profile; the avatar uses Gravatar's default image.</div>` : ""}
+                </div>
+            </div>
+        `;
+        handleVaiiDataOutput(name ? `Gravatar profile: ${name}` : "Gravatar avatar lookup", card);
+    } catch (error) {
+        showWordPressError("Gravatar lookup failed", error);
+    }
+}
+
+async function handleWordPressSalts() {
+    handleVaiiDataOutput("WordPress secret key generator", `<div style="color:#55a8ce;padding:12px;">Generating fresh WordPress salts...</div>`);
+    try {
+        const { salts: generatedSalts } = await fetchProxyAction("wp_salts");
+        const salts = typeof generatedSalts === "string" ? generatedSalts.trim() : "";
+        const saltCount = (salts.match(/define\(['"](?:AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT)['"]/g) || []).length;
+        if (saltCount !== 8) throw new Error("The WordPress salt generator returned an unexpected response.");
+
+        handleVaiiDataOutput("Fresh WordPress security salts generated", `
+            <div style="background:#181818;border:1px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+                <div style="font-size:.82rem;color:#ffcf7a;">Store these in wp-config.php and keep them private. Generating new salts invalidates existing login cookies.</div>
+                <pre style="white-space:pre-wrap;overflow-wrap:anywhere;background:#101010;border-radius:7px;padding:12px;font-size:.76rem;color:#cce9f5;">${escapeHtml(salts)}</pre>
+                <button type="button" data-copy-value="${escapeHtml(salts)}" style="background:#073341;border:1px solid #21759b;color:#dffaff;border-radius:7px;padding:8px 12px;font-weight:700;cursor:pointer;">Copy salts</button>
+                <span data-copy-message style="display:block;font-size:.76rem;margin-top:6px;color:#aaa;"></span>
+            </div>
+        `);
+        bindCopyButtons();
+    } catch (error) {
+        showWordPressError("WordPress salt generation failed", error);
     }
 }
 
@@ -7284,6 +7567,46 @@ executeActionBtn?.addEventListener('click', () => {
 
         if (lq === "chuck" || lq === "/chuck") {
             handleChuckNorrisQuery();
+            return;
+        }
+
+        if (lq === "wp" || lq === "/wp") {
+            handleWordPressDashboard();
+            return;
+        }
+
+        if (/^\/?wp plugin(?:\s|$)/i.test(lq)) {
+            handleWordPressDirectoryQuery("plugin", query.trim().replace(/^\/?wp plugin\s*/i, ""));
+            return;
+        }
+
+        if (/^\/?wp theme(?:\s|$)/i.test(lq)) {
+            handleWordPressDirectoryQuery("theme", query.trim().replace(/^\/?wp theme\s*/i, ""));
+            return;
+        }
+
+        if (/^\/?wp posts(?:\s|$)/i.test(lq)) {
+            void handleWordPressPostsQuery(query.trim().replace(/^\/?wp posts\s*/i, ""));
+            return;
+        }
+
+        if (/^\/?wp site(?:\s|$)/i.test(lq)) {
+            void handleWordPressComSiteQuery(query.trim().replace(/^\/?wp site\s*/i, ""));
+            return;
+        }
+
+        if (/^\/?wp oembed(?:\s|$)/i.test(lq)) {
+            void handleWordPressOembedQuery(query.trim().replace(/^\/?wp oembed\s*/i, ""));
+            return;
+        }
+
+        if (lq === "wp salts" || lq === "wp salt") {
+            void handleWordPressSalts();
+            return;
+        }
+
+        if (/^\/?gravatar(?:\s|$)/i.test(lq)) {
+            void handleGravatarQuery(query.trim().replace(/^\/?gravatar\s*/i, ""));
             return;
         }
 

@@ -95,6 +95,29 @@ export default async function handler(req, res) {
         }
     }
 
+    if (action === 'wp_salts') {
+        try {
+            const response = await fetch('https://api.wordpress.org/secret-key/1.1/salt/', {
+                headers: { 'Accept': 'text/plain' },
+                cache: 'no-store'
+            });
+            if (!response.ok) {
+                return res.status(502).json({ error: `WordPress salt generator returned ${response.status}.` });
+            }
+
+            const salts = (await response.text()).trim();
+            const saltCount = (salts.match(/define\(['"](?:AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT)['"]/g) || []).length;
+            if (saltCount !== 8) {
+                return res.status(502).json({ error: 'WordPress salt generator returned an unexpected response.' });
+            }
+
+            res.setHeader('Cache-Control', 'no-store, private');
+            return res.status(200).json({ salts });
+        } catch (err) {
+            return res.status(502).json({ error: 'WordPress salt generation failed', message: err.message });
+        }
+    }
+
     if (action === 'upcoming_launches') {
         const resultLimit = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 5);
         try {
