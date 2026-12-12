@@ -41,6 +41,7 @@ import {
 import { configureVAiiSchool, getAssessmentState, handleSchoolAuthState, openVAiiSchool } from "./school.js";
 import { configureMapsContactSharing, geocodeLocation, openVAiiMaps } from "./maps.js";
 import { autocorrectNativeCommandQuery, getNativeCommandSuggestions, getNativeCommandSyntaxIssue, normalizeNativeCommand } from "./nativeCommands.js";
+import { resolveTranslationLanguage, translatePhrase } from "./translation.js";
 
 const handleSpaceQuery = typeof handleAstronautQuery !== "undefined" ? handleAstronautQuery : function() {};
 configureMapsContactSharing({
@@ -5750,15 +5751,30 @@ function runInfoExecution(query) {
                 }
             }
 
+            const targetCode = resolveTranslationLanguage(targetLanguage);
+            if (!targetCode) {
+                const examples = "Spanish (es), French (fr), German (de), Italian (it), Japanese (ja), or a 2-letter code.";
+                const message = `Unknown target language "${targetLanguage}". Try ${examples}`;
+                handleVaiiDataOutput(
+                    `Translation error: ${message}`,
+                    `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ff4d4d; text-align: left;"><strong style="color:#ff4d4d;">Translation error:</strong> ${escapeHtml(message)}</div>`
+                );
+                return;
+            }
+
             output.innerHTML = `<div class="generation-status"><div class="loader-spinner"></div> Translating phrase...</div>`;
 
-            fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(source)}&langpair=en|${encodeURIComponent(targetLanguage.substring(0,2))}`)
-                .then(res => res.json())
-                .then(data => {
-                    const transText = data.responseData.translatedText;
-                    const htmlOutput = `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #4da3ff; text-align: left;">🗣️ <strong>Translation:</strong><br>📤 Result: <strong style="color: #4da3ff; font-size: 1.1rem; display:block; margin-top:4px;">"${transText}"</strong></div>`;
+            translatePhrase(source, targetCode)
+                .then(transText => {
+                    const htmlOutput = `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #4da3ff; text-align: left;">🗣️ <strong>Translation:</strong><br><span style="color:#aaa;font-size:.82rem;">EN → ${targetCode.toUpperCase()}</span><div style="margin-top:8px;"><strong>Original:</strong> ${escapeHtml(source)}</div><div style="margin-top:4px;">📤 <strong>Result:</strong> <strong style="color: #4da3ff; font-size: 1.1rem;">${escapeHtml(transText)}</strong></div></div>`;
                     handleVaiiDataOutput("The translation is " + transText, htmlOutput);
-                }).catch(() => { handleVaiiDataOutput("Translation engine network failure.", `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ff4d4d; text-align: left;">Translation engine network failure.</div>`); });
+                }).catch(err => {
+                    const message = err instanceof Error ? err.message : "Translation engine network failure.";
+                    handleVaiiDataOutput(
+                        `Translation error: ${message}`,
+                        `<div style="background: #1a1a1a; padding: 14px; border-radius: 8px; border-left: 3px solid #ff4d4d; text-align: left;"><strong style="color:#ff4d4d;">Translation error:</strong> ${escapeHtml(message)}</div>`
+                    );
+                });
             return;
         }
     }
