@@ -15,6 +15,7 @@ import {
 
 import { launchTerminalSandbox } from "./terminal.js";
 import { resolveCryptoAsset } from "./crypto.js";
+import { normalizeNasaApodResponse } from "./nasaApod.js";
 import {
     configureContactChat,
     getActiveContactLocationShares,
@@ -3675,7 +3676,7 @@ function fetchNasaAPOD() {
     const timeoutMs = 30000;
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-    const apodUrl = 'https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY';
+    const apodUrl = 'https://science.nasa.gov/wp-json/wp/v2/apod-basic?per_page=1';
     const fetchApod = (retryCount = 0) => fetch(`/api/proxy?url=${encodeURIComponent(apodUrl)}`, { signal: controller.signal })
         .then(res => {
             if ([502, 503, 504].includes(res.status) && retryCount === 0) {
@@ -3687,25 +3688,34 @@ function fetchNasaAPOD() {
 
     fetchApod()
         .then(res => {
-            if (!res.ok) throw new Error(`NASA APOD returned HTTP ${res.status}.`);
+            if (!res.ok) throw new Error(`NASA APOD WordPress API returned HTTP ${res.status}.`);
             return res.json();
         })
-        .then(data => {
-            if (!data.title) throw new Error("NASA APOD failed");
-            const isVideo = data.media_type === "video";
+        .then(responseData => {
+            const data = normalizeNasaApodResponse(responseData);
+            const explanation = stripHtml(data.explanation
+                .replace(/<br\s*\/?>/gi, "\n")
+                .replace(/<\/(?:p|li)>/gi, "\n")).trim();
+            const isVideo = data.mediaType === "video";
             const mediaElement = isVideo
-                ? `<iframe src="${data.url}" style="width: 100%; height: 220px; border-radius: 8px; border: 1px solid #333;" frameborder="0" allowfullscreen></iframe>`
-                : `<img src="${data.url}" style="width: 100%; max-height: 280px; object-fit: cover; border-radius: 8px; border: 1px solid #333;">`;
+                ? (data.pageUrl
+                    ? `<a href="${escapeHtml(data.pageUrl)}" target="_blank" rel="noopener noreferrer" style="color:#7986cb;">Watch today's APOD on NASA ↗</a>`
+                    : "Video available on NASA's APOD page.")
+                : (data.imageUrl
+                    ? `<img src="${escapeHtml(data.imageUrl)}" alt="${escapeHtml(data.alt || data.title)}" style="width: 100%; max-height: 280px; object-fit: cover; border-radius: 8px; border: 1px solid #333;">`
+                    : (data.pageUrl
+                        ? `<a href="${escapeHtml(data.pageUrl)}" target="_blank" rel="noopener noreferrer" style="color:#7986cb;">View today's APOD on NASA ↗</a>`
+                        : "Image available on NASA's APOD page."));
 
             const html = `
                 <div style="background: #1a1a1a; padding: 16px; border-radius: 12px; border-left: 4px solid #3f51b5; text-align: left;">
                     <div style="font-size: 0.75rem; color: #7986cb; text-transform: uppercase; font-weight: bold; margin-bottom: 4px;">🚀 NASA Astronomy Picture of the Day</div>
-                    <div style="font-size: 1.2rem; font-weight: bold; color: #fff; margin-bottom: 10px;">${data.title} (${data.date})</div>
+                    <div style="font-size: 1.2rem; font-weight: bold; color: #fff; margin-bottom: 10px;">${escapeHtml(data.title)} (${escapeHtml(data.date)})</div>
                     ${mediaElement}
-                    <div style="font-size: 0.84rem; color: #ccc; line-height: 1.45; margin-top: 10px; max-height: 120px; overflow-y: auto;">${data.explanation}</div>
+                    <div style="font-size: 0.84rem; color: #ccc; line-height: 1.45; margin-top: 10px; max-height: 120px; overflow-y: auto; white-space: pre-line;">${escapeHtml(explanation)}</div>
                 </div>
             `;
-            handleVaiiDataOutput(`NASA APOD: ${data.title}. ${data.explanation}`, html);
+            handleVaiiDataOutput(`NASA APOD: ${data.title}. ${explanation}`, html);
         })
         .catch(error => {
             const message = error.name === "AbortError"
