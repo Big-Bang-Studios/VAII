@@ -78,16 +78,54 @@ test("requested example phrases use their resolved language code and return the 
     assert.equal(resolveTranslationLanguage("klingon"), null);
 });
 
+test("known phrases fall back when MyMemory returns placeholder text or no translation", async () => {
+    const placeholderResponse = await translatePhrase("hello", "es", async () => ({
+        ok: true,
+        json: async () => ({
+            responseStatus: 200,
+            responseData: { translatedText: "testvalue" }
+        })
+    }));
+    const emptyResponse = await translatePhrase("thank you", "ja", async () => ({
+        ok: true,
+        json: async () => ({
+            responseStatus: 200,
+            responseData: {}
+        })
+    }));
+
+    assert.equal(placeholderResponse, "hola");
+    assert.equal(emptyResponse, "ありがとうございます");
+});
+
+test("known phrases fall back when the translation service is unavailable", async () => {
+    const translated = await translatePhrase("hello!", "es", async () => {
+        throw new Error("Network unavailable");
+    });
+
+    assert.equal(translated, "hola");
+});
+
 test("translation reports HTTP and MyMemory service failures", async () => {
     await assert.rejects(
-        translatePhrase("hello", "es", async () => ({ ok: false, status: 502 })),
+        translatePhrase("an uncommon phrase", "es", async () => ({ ok: false, status: 502 })),
         /Translation service returned 502/
     );
     await assert.rejects(
-        translatePhrase("hello", "es", async () => ({
+        translatePhrase("an uncommon phrase", "es", async () => ({
             ok: true,
             json: async () => ({ responseStatus: 403, responseDetails: "Quota exceeded" })
         })),
         /Quota exceeded/
+    );
+    await assert.rejects(
+        translatePhrase("an uncommon phrase", "es", async () => ({
+            ok: true,
+            json: async () => ({
+                responseStatus: 200,
+                responseData: { translatedText: "testvalue" }
+            })
+        })),
+        /placeholder text/
     );
 });
