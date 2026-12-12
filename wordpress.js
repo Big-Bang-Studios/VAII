@@ -110,6 +110,29 @@ export function findWordPressDirectoryMatch(items, search) {
         || items[0];
 }
 
+export function getWordPressDirectoryAlternatives(items, selectedSlug, limit = 4) {
+    if (!Array.isArray(items) || !Number.isInteger(limit) || limit < 1) return [];
+    return items
+        .filter(item => item?.slug && item.slug !== selectedSlug)
+        .slice(0, limit);
+}
+
+export function normalizeWordPressAssetUrl(value) {
+    if (typeof value !== "string" || !value.trim()) return "";
+    try {
+        const url = new URL(value.trim().startsWith("//") ? `https:${value.trim()}` : value.trim());
+        const trustedHost = url.hostname === "ts.w.org"
+            || url.hostname.endsWith(".w.org")
+            || url.hostname === "wordpress.org"
+            || url.hostname.endsWith(".wordpress.org");
+        return url.protocol === "https:" && trustedHost && !url.username && !url.password
+            ? url.href
+            : "";
+    } catch {
+        return "";
+    }
+}
+
 export async function hashGravatarEmail(email, cryptoApi = globalThis.crypto) {
     const normalized = typeof email === "string" ? email.trim().toLowerCase() : "";
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {

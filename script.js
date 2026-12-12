@@ -23,7 +23,9 @@ import {
     buildWordPressOembedUrl,
     buildWordPressPostsUrls,
     findWordPressDirectoryMatch,
-    hashGravatarEmail
+    getWordPressDirectoryAlternatives,
+    hashGravatarEmail,
+    normalizeWordPressAssetUrl
 } from "./wordpress.js";
 import {
     configureContactChat,
@@ -1200,22 +1202,44 @@ function handleWordPressDirectoryQuery(type, searchTerm) {
                 : "Not rated";
             const listingUrl = `${directoryUrl}${encodeURIComponent(item.slug || match.slug)}/`;
             const description = stripHtml(item.short_description || item.description || "").trim();
+            const screenshotUrl = type === "theme" ? normalizeWordPressAssetUrl(item.screenshot_url) : "";
             const metrics = type === "plugin"
                 ? `<div>Active installs: <strong>${formatWordPressCount(item.active_installs)}</strong></div>`
                 : "";
+            const alternatives = getWordPressDirectoryAlternatives(searchData[collectionName], match.slug, 4);
+            const alternativesHtml = type === "plugin" && alternatives.length
+                ? `<div style="background:#181818;border:1px solid #303030;border-radius:10px;padding:14px;color:#eee;margin-top:10px;">
+                    <div style="font-size:.72rem;color:#999;text-transform:uppercase;font-weight:bold;">More matching plugins</div>
+                    ${alternatives.map(alternative => {
+                        const alternativeUrl = `${directoryUrl}${encodeURIComponent(alternative.slug)}/`;
+                        const alternativeRating = Number(alternative.rating);
+                        const ratingLabel = alternative.rating !== null && alternative.rating !== undefined && Number.isFinite(alternativeRating)
+                            ? `${(alternativeRating / 20).toFixed(1)} / 5`
+                            : "Not rated";
+                        return `<a href="${escapeHtml(alternativeUrl)}" target="_blank" rel="noopener noreferrer" style="display:flex;justify-content:space-between;gap:12px;align-items:center;border-top:1px solid #303030;padding:9px 0 0;margin-top:9px;color:#d8f3ff;text-decoration:none;">
+                            <span><strong>${escapeHtml(alternative.name || alternative.slug)}</strong><span style="display:block;color:#999;font-size:.75rem;">${escapeHtml(ratingLabel)}${type === "plugin" ? ` · ${formatWordPressCount(alternative.active_installs)} active installs` : ""}</span></span>
+                            <span aria-hidden="true" style="color:#7dc7e8;">↗</span>
+                        </a>`;
+                    }).join("")}
+                </div>`
+                : "";
             const card = `
-                <div style="background:#181818;border:1px solid #21759b;border-left:4px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
-                    <div style="font-size:.72rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">WordPress ${type} directory</div>
-                    <div style="font-size:1.15rem;font-weight:bold;margin:5px 0;">${escapeHtml(item.name || match.name)}</div>
-                    <div style="font-size:.84rem;color:#bbb;line-height:1.45;">${escapeHtml(description.slice(0, 360))}${description.length > 360 ? "…" : ""}</div>
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;font-size:.82rem;">
-                        <div>Rating: <strong>${escapeHtml(stars)}</strong>${item.num_ratings ? ` (${formatWordPressCount(item.num_ratings)} ratings)` : ""}</div>
-                        ${metrics}
-                        <div>Version: <strong>${escapeHtml(item.version || "Not listed")}</strong></div>
-                        <div>Downloads: <strong>${formatWordPressCount(item.downloaded)}</strong></div>
-                        <div>Updated: <strong>${escapeHtml(item.last_updated || "Not listed")}</strong></div>
+                <div>
+                    <div style="background:#181818;border:1px solid #21759b;border-left:4px solid #21759b;border-radius:10px;padding:16px;color:#eee;">
+                        <div style="font-size:.72rem;color:#55a8ce;text-transform:uppercase;font-weight:bold;">WordPress ${type} directory</div>
+                        <div style="font-size:1.15rem;font-weight:bold;margin:5px 0;">${escapeHtml(item.name || match.name)}</div>
+                        ${screenshotUrl ? `<img src="${escapeHtml(screenshotUrl)}" alt="${escapeHtml(item.name || match.name)} theme screenshot" loading="lazy" style="display:block;width:100%;max-height:240px;object-fit:cover;object-position:top;border-radius:7px;margin:10px 0;">` : ""}
+                        <div style="font-size:.84rem;color:#bbb;line-height:1.45;">${escapeHtml(description.slice(0, 360))}${description.length > 360 ? "…" : ""}</div>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;font-size:.82rem;">
+                            <div>Rating: <strong>${escapeHtml(stars)}</strong>${item.num_ratings ? ` (${formatWordPressCount(item.num_ratings)} ratings)` : ""}</div>
+                            ${metrics}
+                            <div>Version: <strong>${escapeHtml(item.version || "Not listed")}</strong></div>
+                            <div>Downloads: <strong>${formatWordPressCount(item.downloaded)}</strong></div>
+                            <div>Updated: <strong>${escapeHtml(item.last_updated || "Not listed")}</strong></div>
+                        </div>
+                        <a href="${escapeHtml(listingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:12px;color:#7dc7e8;">View in WordPress directory ↗</a>
                     </div>
-                    <a href="${escapeHtml(listingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:12px;color:#7dc7e8;">View in WordPress directory ↗</a>
+                    ${alternativesHtml}
                 </div>
             `;
             handleVaiiDataOutput(`${item.name || match.name} WordPress ${type}`, card);

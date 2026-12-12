@@ -8,6 +8,8 @@ import {
     buildWordPressOembedUrl,
     buildWordPressPostsUrls,
     findWordPressDirectoryMatch,
+    getWordPressDirectoryAlternatives,
+    normalizeWordPressAssetUrl,
     hashGravatarEmail
 } from "../wordpress.js";
 
@@ -50,6 +52,31 @@ test("selects exact directory matches and validates public site inputs", () => {
     assert.throws(() => buildWordPressPostsUrls("localhost"), /Private or local/);
     assert.throws(() => buildWordPressPostsUrls("http://127.0.0.1"), /Private or local/);
     assert.throws(() => buildWordPressOembedUrl("javascript:alert(1)"), /valid public website/);
+});
+
+test("lists a bounded set of directory alternatives without repeating the primary result", () => {
+    const items = Array.from({ length: 7 }, (_, index) => ({
+        slug: `plugin-${index}`,
+        name: `Plugin ${index}`
+    }));
+
+    assert.deepEqual(
+        getWordPressDirectoryAlternatives(items, "plugin-0").map(item => item.slug),
+        ["plugin-1", "plugin-2", "plugin-3", "plugin-4"]
+    );
+    assert.deepEqual(getWordPressDirectoryAlternatives(items, "plugin-0", 2).map(item => item.slug), [
+        "plugin-1",
+        "plugin-2"
+    ]);
+});
+
+test("normalizes WordPress theme screenshots and rejects untrusted image hosts", () => {
+    assert.equal(
+        normalizeWordPressAssetUrl("//ts.w.org/wp-content/themes/astra/screenshot.jpg"),
+        "https://ts.w.org/wp-content/themes/astra/screenshot.jpg"
+    );
+    assert.equal(normalizeWordPressAssetUrl("https://example.com/image.jpg"), "");
+    assert.equal(normalizeWordPressAssetUrl("javascript:alert(1)"), "");
 });
 
 test("hashes Gravatar emails locally using normalized SHA-256 input", async () => {
