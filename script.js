@@ -3712,7 +3712,7 @@ function fetchNasaAPOD() {
                     <div style="font-size: 0.75rem; color: #7986cb; text-transform: uppercase; font-weight: bold; margin-bottom: 4px;">🚀 NASA Astronomy Picture of the Day</div>
                     <div style="font-size: 1.2rem; font-weight: bold; color: #fff; margin-bottom: 10px;">${escapeHtml(data.title)} (${escapeHtml(data.date)})</div>
                     ${mediaElement}
-                    <div style="font-size: 0.84rem; color: #ccc; line-height: 1.45; margin-top: 10px; max-height: 120px; overflow-y: auto; white-space: pre-line;">${escapeHtml(explanation)}</div>
+                    <div style="font-size: 0.84rem; color: #ccc; line-height: 1.45; margin-top: 10px; white-space: pre-line;">${escapeHtml(explanation)}</div>
                 </div>
             `;
             handleVaiiDataOutput(`NASA APOD: ${data.title}. ${explanation}`, html);
