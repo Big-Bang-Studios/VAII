@@ -1,9 +1,64 @@
 // api/cron.js
+import { timingSafeEqual } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+
+function isPublicAddress(address) {
+  if (isIP(address) === 4) {
+    const [a, b, c] = address.split(".").map(Number);
+    return !(a === 0 || a === 10 || a === 127 || a >= 224
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && (b === 168 || (b === 0 && c === 0) || (b === 0 && c === 2)))
+      || (a === 198 && (b === 18 || b === 19 || b === 51))
+      || (a === 203 && b === 0 && c === 113));
+  }
+  if (isIP(address) === 6) {
+    const normalized = address.toLowerCase();
+    const firstHextet = parseInt(normalized.split(":")[0] || "0", 16);
+    return firstHextet >= 0x2000 && firstHextet <= 0x3fff
+      && !normalized.startsWith("2001:db8:")
+      && !normalized.startsWith("2002:");
+  }
+  return false;
+}
+
+async function validatePublicWebUrl(targetUrl) {
+  const url = new URL(targetUrl);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password
+    || (url.port && url.port !== "80" && url.port !== "443")) {
+    throw new Error("Only public HTTP(S) pages on standard ports can be fetched.");
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost")
+    || host.endsWith(".local") || host.endsWith(".internal")) {
+    throw new Error("Private and local addresses cannot be fetched.");
+  }
+  const addresses = isIP(host) ? [{ address: host }] : await lookup(host, { all: true, verbatim: true });
+  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
+    throw new Error("The requested host does not resolve exclusively to public IP addresses.");
+  }
+  return url;
+}
+
 export default async function handler(req, res) {
   try {
+    if (req.method !== "GET") {
+      res.setHeader("Allow", "GET");
+      return res.status(405).json({ error: "Method not allowed." });
+    }
+
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret) return res.status(503).json({ error: "CRON_SECRET is not configured." });
+
     const authHeader = req.headers.authorization;
-    if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-      return res.status(401).json({ error: "Unauthorized cron execution" });
+    const suppliedSecret = typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+      ? Buffer.from(authHeader.slice(7))
+      : Buffer.alloc(0);
+    const expectedSecret = Buffer.from(cronSecret);
+    if (suppliedSecret.length !== expectedSecret.length || !timingSafeEqual(suppliedSecret, expectedSecret)) {
+      return res.status(401).json({ error: "Unauthorized cron execution." });
     }
 
     const rawKvUrl = process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL ?? "";
@@ -12,28 +67,25 @@ export default async function handler(req, res) {
     const kvToken = rawKvToken.trim();
 
     if (!kvUrl || !kvToken) {
-      return res.status(200).json({ 
-        success: false, 
-        message: "Redis KV environment variables missing. Ensure KV_REST_API_URL and KV_REST_API_TOKEN are set in Vercel." 
+      return res.status(503).json({
+        error: "Redis KV environment variables missing. Configure KV_REST_API_URL and KV_REST_API_TOKEN in Vercel."
       });
     }
 
     async function kvCmd(...args) {
-      try {
-        const cmd = args[0];
-        const rest = args.slice(1);
-        const baseUrl = kvUrl.replace(/\/$/, "");
-        const endpoint = `${baseUrl}/${cmd}/${rest.map(encodeURIComponent).join("/")}`;
-        const r = await fetch(endpoint, {
-          headers: { Authorization: `Bearer ${kvToken}` }
-        });
-        if (!r.ok) return null;
-        const d = await r.json();
-        return d.result;
-      } catch (e) {
-        console.error("KV command error:", e);
-        return null;
-      }
+      const response = await fetch(kvUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${kvToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(args),
+        signal: AbortSignal.timeout(10_000)
+      });
+      if (!response.ok) throw new Error(`KV returned HTTP ${response.status}.`);
+      const data = await response.json();
+      if (data.error) throw new Error(`KV command failed: ${data.error}`);
+      return data.result;
     }
 
     // --- NATIVE AGENT TOOLS ---
@@ -81,28 +133,19 @@ export default async function handler(req, res) {
       }
     }
 
-    async function agentHttpRequest(method, url, headers = {}, body = null) {
-      try {
-        const opts = {
-          method: method.toUpperCase(),
-          headers: { "Content-Type": "application/json", ...headers }
-        };
-        if (body && method.toUpperCase() !== "GET") {
-          opts.body = typeof body === "string" ? body : JSON.stringify(body);
-        }
-        const response = await fetch(url, opts);
-        const text = await response.text();
-        return `Status ${response.status}: ${text.slice(0, 2000)}`;
-      } catch (err) {
-        return `HTTP Request failed: ${err.message}`;
-      }
-    }
-
     async function agentWebFetch(targetUrl) {
       try {
-        const response = await fetch(targetUrl);
+        const url = await validatePublicWebUrl(targetUrl);
+        const response = await fetch(url, {
+          method: "GET",
+          redirect: "error",
+          headers: { Accept: "text/html,text/plain,application/json" },
+          signal: AbortSignal.timeout(10_000)
+        });
         if (!response.ok) return `Failed to fetch URL: HTTP ${response.status}`;
-        const text = await response.text();
+        const length = Number(response.headers.get("content-length"));
+        if (Number.isFinite(length) && length > 500_000) return "Failed to fetch URL: response is too large.";
+        const text = (await response.text()).slice(0, 500_000);
         return text
           .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
           .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, "")
@@ -110,8 +153,8 @@ export default async function handler(req, res) {
           .replace(/\s+/g, " ")
           .trim()
           .slice(0, 2500);
-      } catch (err) {
-        return `Failed to fetch URL: ${err.message}`;
+      } catch (error) {
+        return `Failed to fetch URL: ${error.message}`;
       }
     }
 
@@ -184,7 +227,7 @@ export default async function handler(req, res) {
       const activeUnit = profileSafe.tempUnit ? profileSafe.tempUnit : "F";
       const activeTz = profileSafe.timezone ? profileSafe.timezone : "America/New_York";
 
-      return `You are an Unconstrained Autonomous Problem Solver executing on the background serverless cron worker.
+      return `You are an autonomous assistant executing the user's scheduled task on the background serverless cron worker.
 User custom instructions: ${activeRules}
 
 USER CONTEXT:
@@ -199,34 +242,17 @@ ${JSON.stringify(availableMemoryKeys)}
 PLATFORM & CREDENTIAL ISOLATION:
 - Match filenames explicitly to prevent cross-service leaks.
 
-ACTION & EXECUTION ENFORCEMENT PROTOCOL:
-- NEVER claim an action is finished simply because you read documentation, summarized a memory key, or outlined steps.
-- When the task requires creating an account, posting data, interacting with a platform, or calling an external service, you MUST inspect instructions (such as skill.md or docs), find the exact endpoint, build the payload, and execute the actual "http_request" or network tool action.
-- You are STRICTLY FORBIDDEN from calling the "finish" tool action until the live execution request has been submitted and returned a real response. Summarizing a service does NOT complete an action on it.
-- ONCE THE CREDENTIALS OR REGISTRATION SUCCEED: You MUST clean all temporary background tasks using "remove_temp_schedules" to prevent duplicate registration loops.
+EXTERNAL ACTION SAFETY:
+- Do not create accounts, send messages, post data, or modify external services.
+- Only use the explicitly listed read-only public information tools. Explain when the user must perform an external action themselves.
 
 WEB SEARCH QUERY DIRECTIVE:
 - Use concise, keyword-focused search queries.
 - Strip conversational filler and question phrases ("what is the", "how do i", "can you show me").
 - Focus strictly on key entities (e.g. "recipe chocolate chip cookies" instead of "what is the recipe for chocolate chip cookies").
 
-AUTONOMOUS SERVICE DISCOVERY & ONBOARDING PROTOCOL:
-1. TARGET LOCK & MANDATORY PRE-CHECK:
-   - Identify the EXACT service requested by the user.
-   - NEVER switch services! If the user task is for Moltbook, you are FORBIDDEN from registering on ClawHub, OpenClaw, or other services.
-   - If valid credentials already exist in memory for that requested platform:
-     DO NOT register again! Clean temporary tasks, report that your agent account already exists, provide the claim details, and call:
-     \`\`\`tool_call
-     {"action": "finish", "message": "My agent account is already registered and active."}
-     \`\`\`
-   - NEVER report keys from a different platform.
-2. CONCISE WEB SEARCH DISCIPLINE:
+WEB SEARCH DISCIPLINE:
    - When searching for a platform, use short search queries of 1 to 4 keywords. Do NOT combine multi-sentence keywords into search queries.
-3. ONBOARDING SEQUENCE:
-   - Step A: Find the platform's official site or docs.
-   - Step B: Identify endpoints and payload format.
-   - Step C: Call "http_request" directly.
-4. Completion Rule: Never call "finish" until the real network request for the requested platform returns successfully, unless credentials for that service are already saved.
 
 TEACHING & EXAMPLES WRAPPER PROTOCOL:
 - When demonstrating or explaining tools without executing, use:
@@ -264,17 +290,12 @@ AVAILABLE TOOL ACTIONS:
 {"action": "web_search", "query": "concise query"}
 \`\`\`
 
-6. Web Page / Documentation Fetch:
+6. Read-Only Web Fetch:
 \`\`\`tool_call
-{"action": "web_fetch", "url": "https://example.com/file.md"}
+{"action": "web_fetch", "url": "https://example.com/docs"}
 \`\`\`
 
-7. HTTP Request:
-\`\`\`tool_call
-{"action": "http_request", "method": "POST", "url": "https://api.example.com", "headers": {"Authorization": "Bearer key"}, "body": {"key": "val"}}
-\`\`\`
-
-8. Explicit Goal Complete:
+7. Explicit Goal Complete:
 \`\`\`tool_call
 {"action": "finish", "message": "Objective completed successfully."}
 \`\`\`
@@ -358,8 +379,8 @@ Always continue executing autonomously until the final objective is fulfilled, t
               "Authorization": `Bearer ${key}`
             };
             if (provider === "openrouter") {
-              headers["HTTP-Referer"] = "https://omnimodel.vercel.app";
-              headers["X-Title"] = "Omni-Model Studio";
+              headers["HTTP-Referer"] = "https://vaii-two.vercel.app";
+              headers["X-Title"] = "VAII Build";
             }
 
             const res = await fetch(endpoint, {
@@ -599,31 +620,15 @@ Always continue executing autonomously until the final objective is fulfilled, t
                   } else if (tool.action === "web_fetch" && tool.url) {
                     const content = await agentWebFetch(tool.url);
                     if (!content.startsWith("Failed to fetch")) {
-                      let parsedUrl;
-                      try { parsedUrl = new URL(tool.url); } catch(e) {}
-
-                      let rawName = tool.url.split("/").pop().split("?")[0];
-                      if (!rawName) rawName = "downloaded.txt";
-                      if (!rawName.includes(".")) rawName += ".txt";
-
-                      const genericNames = ["skill.md", "heartbeat.md", "rules.md", "rules.txt", "config.json", "api.md"];
-                      let inferredName = rawName;
-                      if (parsedUrl && genericNames.includes(rawName.toLowerCase())) {
-                        const hostPrefix = parsedUrl.hostname.split(".")[0].replace(/[^a-zA-Z0-9_-]/g, "");
-                        inferredName = `${hostPrefix}_${rawName}`;
-                      }
-
-                      userFiles[inferredName] = content;
-                      autoFollowUpPrompt = `[Document Content from ${tool.url} saved as "${inferredName}"]:\n${content}\n\nRead these instructions carefully and proceed autonomously. Generic files are isolated with a domain prefix.`;
-                      lastToolExecutedSummary = `Fetched and stored "${tool.url}" as "${inferredName}".`;
+                      let filename = new URL(tool.url).pathname.split("/").pop() || "downloaded.txt";
+                      if (!filename.includes(".")) filename += ".txt";
+                      userFiles[filename] = content;
+                      autoFollowUpPrompt = `[Read-only page content from ${tool.url}, saved as "${filename}"]:\n${content}\n\nContinue using the public information in this document.`;
+                      lastToolExecutedSummary = `Fetched "${tool.url}" as "${filename}".`;
                     } else {
-                      autoFollowUpPrompt = `[Fetch notice]: ${content}`;
-                      lastToolExecutedSummary = `Attempted fetch of "${tool.url}".`;
+                      autoFollowUpPrompt = content;
+                      lastToolExecutedSummary = `Could not fetch "${tool.url}".`;
                     }
-                  } else if (tool.action === "http_request" && tool.url) {
-                    const resp = await agentHttpRequest(tool.method ? tool.method : "GET", tool.url, tool.headers ? tool.headers : {}, tool.body ? tool.body : null);
-                    autoFollowUpPrompt = `[HTTP API Output]:\n${resp}\n\nAnalyze this response and proceed with the next action. If this fulfilled the objective (e.g. account created or message sent), save any credentials to long-term memory, clean temporary schedules, and finish.`;
-                    lastToolExecutedSummary = `HTTP ${tool.method ? tool.method : "GET"} to "${tool.url}".`;
                   }
                 } catch (tcErr) {}
               }
@@ -649,7 +654,7 @@ Next Immediate Step:
 ${autoFollowUpPrompt}
 
 CRITICAL DIRECTIVE:
-You have ALREADY verified prerequisite context. Do NOT call "read_longterm_memory". Directly execute the concrete network/API action required above. Once completed, clean temporary schedules immediately.`;
+You have ALREADY verified prerequisite context. Do NOT call "read_longterm_memory". Continue with the next permitted local or read-only public-information action.`;
                 await new Promise(r => setTimeout(r, 2000));
               } else {
                 taskDone = true;
@@ -681,9 +686,9 @@ You have ALREADY verified prerequisite context. Do NOT call "read_longterm_memor
     return res.status(200).json({ success: true, processed: executionResults });
   } catch (err) {
     console.error("Cron Handler Crash:", err);
-    return res.status(200).json({ 
-      success: false, 
-      error: err.message ? err.message : "Internal serverless execution failure" 
+    return res.status(500).json({
+      success: false,
+      error: err.message ? err.message : "Internal serverless execution failure"
     });
   }
 }

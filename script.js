@@ -7513,6 +7513,11 @@ executeActionBtn?.addEventListener('click', () => {
         openVAiiSchool();
         return;
     }
+    if (["vaii build", "vaii-build", "/vaii build", "/vaii-build", "omni", "omnimodel", "omni model", "/omni", "/omnimodel"].includes(query.toLowerCase())) {
+        if (hubInput) hubInput.value = "";
+        openOmniModel();
+        return;
+    }
 
     if (mode === "native") {
         query = autocorrectCommandQuery(query);
@@ -7531,6 +7536,10 @@ executeActionBtn?.addEventListener('click', () => {
         const lq = query.trim().toLowerCase();
         if (lq === "school" || lq === "vaii school") {
             openVAiiSchool();
+            return;
+        }
+        if (lq === "vaii build" || lq === "vaii-build" || lq === "omni" || lq === "omnimodel") {
+            openOmniModel();
             return;
         }
 
@@ -7977,6 +7986,23 @@ onAuthStateChanged(auth, (user) => {
 
 document.getElementById("school-launch-btn")?.addEventListener("click", openVAiiSchool);
 document.getElementById("maps-launch-btn")?.addEventListener("click", openVAiiMaps);
+const omniModelOverlay = document.getElementById("omnimodel-overlay");
+const omniModelFrame = document.getElementById("omnimodel-frame");
+function openOmniModel() {
+    if (!omniModelOverlay || !omniModelFrame) return;
+    omniModelOverlay.classList.add("open");
+    if (!omniModelFrame.getAttribute("src")) omniModelFrame.src = "/omnimodel/";
+    document.getElementById("omnimodel-close-btn")?.focus();
+}
+function closeOmniModel() {
+    omniModelOverlay?.classList.remove("open");
+    document.getElementById("omnimodel-launch-btn")?.focus();
+}
+document.getElementById("omnimodel-launch-btn")?.addEventListener("click", openOmniModel);
+document.getElementById("omnimodel-close-btn")?.addEventListener("click", closeOmniModel);
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && omniModelOverlay?.classList.contains("open")) closeOmniModel();
+});
 document.getElementById("school-notification-open")?.addEventListener("click", openVAiiSchool);
 document.getElementById("school-notification-dismiss")?.addEventListener("click", () => {
     const alert = document.getElementById("school-notification");

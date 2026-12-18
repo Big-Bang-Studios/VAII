@@ -16,6 +16,11 @@ test("native command aliases normalize to supported command syntax", () => {
     assert.equal(normalizeNativeCommand("weather report Tokyo"), "weather Tokyo");
     assert.equal(normalizeNativeCommand("random activity"), "bored");
     assert.equal(normalizeNativeCommand("classroom"), "school");
+    assert.equal(normalizeNativeCommand("vaii build"), "vaii build");
+    assert.equal(normalizeNativeCommand("vaii-build"), "vaii build");
+    assert.equal(normalizeNativeCommand("omnimodel"), "vaii build");
+    assert.equal(normalizeNativeCommand("omni model"), "vaii build");
+    assert.equal(getNativeCommandSyntaxIssue("vaii build"), null);
     assert.equal(normalizeNativeCommand("map Tokyo"), "map of Tokyo");
     assert.equal(normalizeNativeCommand("show map of Paris"), "show map Paris");
     assert.equal(normalizeNativeCommand("notes"), "show notes");

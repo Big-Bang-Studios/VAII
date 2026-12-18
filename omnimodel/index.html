@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Omni-Model Multi-Studio</title>
+  <title>VAII Build</title>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <style>
     :root {
@@ -27,6 +27,19 @@
       height: 100dvh;
       overflow: hidden;
     }
+    #firebase-auth-gate {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: grid;
+      place-content: center;
+      padding: 24px;
+      background: #0f1117;
+      color: var(--text);
+      text-align: center;
+    }
+    #firebase-auth-gate a { color: #a5b4fc; }
+    #firebase-auth-gate[hidden] { display: none; }
     header {
       padding: 10px 14px;
       background: var(--card);
@@ -458,6 +471,13 @@
 </head>
 <body>
 
+  <div id="firebase-auth-gate" role="alert">
+    <div>
+      <h2>Sign in required</h2>
+      <p data-auth-message>Connecting to VAII Firebase...</p>
+      <a href="/">Return to VAII sign in</a>
+    </div>
+  </div>
   <div id="sidebar-overlay" onclick="toggleSidebar()"></div>
   <aside id="sidebar">
     <div class="sidebar-header">
@@ -498,19 +518,12 @@
     </div>
 
     <div class="sidebar-section" id="sidebar-kv-section">
-      <h4>Cloud Serverless Cron <button class="icon-btn" style="padding:2px 6px; font-size:10px;" onclick="syncUserToVercelKV()">☁️ Sync KV</button></h4>
+      <h4>Firebase Account & Cloud Tasks <button class="icon-btn" style="padding:2px 6px; font-size:10px;" onclick="syncUserToVercelKV()">☁️ Sync</button></h4>
       <div style="display:flex; flex-direction:column; gap:4px; font-size:11px; font-family:monospace; color:var(--muted);">
-        <span>User ID: <strong id="kv-user-id" style="color:#a5b4fc;">...</strong></span>
+        <span>Firebase UID: <strong id="kv-user-id" style="color:#a5b4fc;">...</strong></span>
         <span>Sync Status: <strong id="kv-sync-status" style="color:var(--text);">Not Synced</strong></span>
       </div>
-
-      <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;">
-        <button class="icon-btn" style="width: 100%; font-size: 11px;" onclick="copyOmniBase64Key()">📋 Copy Account Key (Base64)</button>
-        <div style="display: flex; gap: 4px;">
-          <input type="text" id="restore-key-input" placeholder="Paste Base64 Key to Restore..." style="font-size: 11px; padding: 4px 6px; flex: 1;">
-          <button class="icon-btn" style="font-size: 11px; padding: 4px 8px; background: var(--accent);" onclick="restoreFromBase64Key()">Restore</button>
-        </div>
-      </div>
+      <div style="margin-top: 6px; color:var(--muted); font-size:10px;">Account data is protected by VAII Firebase sign-in. Vercel KV mirrors enabled schedules for the cron worker.</div>
     </div>
 
     <div class="sidebar-section" id="sidebar-gh-section">
@@ -722,7 +735,7 @@
         title: "General Agent",
         defaultFile: "notes.txt",
         files: {
-          "notes.txt": "OmniModel General Workspace.\nFree-form thinking, live web browsing, and multi-step tasks."
+          "notes.txt": "VAII Build General Workspace.\nFree-form thinking, live web browsing, and multi-step tasks."
         }
       }
     };
@@ -743,9 +756,10 @@
       groq: { text: "Get Groq API Key ↗", url: "https://console.groq.com/keys" }
     };
 
-    let sessions = JSON.parse(localStorage.getItem("omni_sessions") || "[]");
-    let activeMode = localStorage.getItem("omni_active_mode") || "webdev";
-    let activeSessionId = localStorage.getItem(`omni_active_session_${activeMode}`) || null;
+    let firebaseUser = null;
+    let sessions = [];
+    let activeMode = "webdev";
+    let activeSessionId = null;
     let activeFileName = "index.html";
     let isInspectorActive = false;
     let lastCapturedError = null;
@@ -761,25 +775,37 @@
     let isAutoLooping = false;
     let autonomousHopCount = 0;
 
-    function getOrInitUserId() {
-      let uid = localStorage.getItem("omni_user_id");
-      if (!uid) {
-        uid = "usr_" + Math.random().toString(36).substring(2, 9) + Date.now().toString(36);
-        localStorage.setItem("omni_user_id", uid);
+    function accountStorageKey(key) {
+      if (!firebaseUser) throw new Error("Sign in to VAII before accessing VAII Build account data.");
+      return `omni_account:${firebaseUser.uid}:${key}`;
+    }
+
+    const omniStorage = {
+      getItem(key) {
+        return firebaseUser ? localStorage.getItem(accountStorageKey(key)) : null;
+      },
+      setItem(key, value) {
+        localStorage.setItem(accountStorageKey(key), value);
+      },
+      removeItem(key) {
+        localStorage.removeItem(accountStorageKey(key));
       }
-      return uid;
+    };
+
+    function getOrInitUserId() {
+      return firebaseUser?.uid || "";
     }
 
     function getUserProfile() {
-      return JSON.parse(localStorage.getItem("omni_user_profile") || "{}");
+      return JSON.parse(omniStorage.getItem("omni_user_profile") || "{}");
     }
 
     function saveUserProfile(updates) {
       const p = getUserProfile();
       const updated = { ...p, ...updates };
-      localStorage.setItem("omni_user_profile", JSON.stringify(updated));
+      omniStorage.setItem("omni_user_profile", JSON.stringify(updated));
       loadUserProfileUI();
-      syncUserToVercelKV();
+      scheduleUserSync();
       return updated;
     }
 
@@ -810,133 +836,48 @@
 
     function clearUserProfile() {
       if (confirm("Reset your User Details & Context profile?")) {
-        localStorage.removeItem("omni_user_profile");
+        omniStorage.removeItem("omni_user_profile");
         loadUserProfileUI();
         syncUserToVercelKV();
       }
     }
 
-    function generateOmniBase64Key() {
-      const provider = document.getElementById("provider-select").value || "gemini";
-      const model = document.getElementById("model-select").value || "gemini-pro-latest";
-      const userId = getOrInitUserId();
-      
-      const rawString = `omnimodel-${model}-${provider}-${userId}`;
-      return btoa(rawString);
-    }
-
-    function copyOmniBase64Key() {
-      const token = generateOmniBase64Key();
-      navigator.clipboard.writeText(token).then(() => {
-        alert("Account key copied to clipboard:\n\n" + token);
-      }).catch(() => {
-        prompt("Copy your Base64 Account Key:", token);
-      });
-    }
-
-    async function restoreFromBase64Key() {
-      const input = document.getElementById("restore-key-input");
-      const b64 = input.value.trim();
-      if (!b64) return alert("Please paste a Base64 key first!");
-
-      try {
-        const decoded = atob(b64);
-        if (!decoded.startsWith("omnimodel-")) {
-          throw new Error("Invalid key prefix");
-        }
-
-        const payload = decoded.replace(/^omnimodel-/, "");
-        const parts = payload.split("-");
-
-        if (parts.length < 3) {
-          throw new Error("Malformed key format");
-        }
-
-        const userId = parts.pop();
-        const provider = parts.pop();
-        const model = parts.join("-");
-
-        localStorage.setItem("omni_user_id", userId);
-        document.getElementById("kv-user-id").innerText = userId;
-
-        const provSelect = document.getElementById("provider-select");
-        if (provSelect) {
-          provSelect.value = provider;
-          onUserChangeProvider();
-        }
-
-        await fetchModels(model);
-
-        const kvStatus = document.getElementById("kv-sync-status");
-        if (kvStatus) kvStatus.innerText = "Restoring Cloud Data...";
-
-        try {
-          const pullRes = await fetch(`/api/user_sync?userId=${encodeURIComponent(userId)}`);
-          if (pullRes.ok) {
-            const cloudData = await pullRes.json();
-            if (cloudData && cloudData.user) {
-              const u = cloudData.user;
-              if (u.rules) localStorage.setItem("omni_cursorrules", u.rules);
-              if (u.profile) {
-                localStorage.setItem("omni_user_profile", JSON.stringify(u.profile));
-                loadUserProfileUI();
-              }
-              if (u.longterm_memory) localStorage.setItem("omni_general_longterm_memory", JSON.stringify(u.longterm_memory));
-              if (u.schedules) {
-                agentSchedules = u.schedules;
-                saveSchedules();
-              }
-              if (u.files) {
-                const current = getActiveSession();
-                if (current) {
-                  current.files = { ...current.files, ...u.files };
-                  saveSessions();
-                  renderFileTree();
-                  loadFileEditor();
-                  renderSandboxPreview();
-                }
-              }
-            }
-          }
-        } catch (pullErr) {}
-
-        input.value = "";
-        renderMemoryPreview();
-        renderSchedulesList();
-        loadUserProfileUI();
-        appendChat("system-agent", `🔑 Account restored from backup token!\nUser ID: [${userId}]\nProvider: [${provider}]\nModel: [${model}]`);
-        alert("Restored successfully!");
-      } catch (err) {
-        alert("Failed to decode key: " + err.message);
-      }
-    }
-
     async function syncUserToVercelKV() {
-      const userId = getOrInitUserId();
+      const currentUser = firebaseUser;
+      if (!currentUser) {
+        updateOmniSyncStatus("Sign in to VAII to sync.", "var(--danger)");
+        return;
+      }
       const provider = document.getElementById("provider-select").value;
       const apiKey = document.getElementById("api-key-input").value.trim();
       const current = getActiveSession();
       const model = document.getElementById("model-select").value || current?.selectedModel || "gemini-pro-latest";
       const statusEl = document.getElementById("kv-sync-status");
-      const rules = localStorage.getItem("omni_cursorrules") || "";
+      const rules = omniStorage.getItem("omni_cursorrules") || "";
       const profile = getUserProfile();
+      const config = {
+        provider,
+        model,
+        rules,
+        profile,
+        schedules: agentSchedules,
+        files: current?.files || {},
+        longterm_memory: getLongTermMemory()
+      };
 
-      if (!apiKey) {
-        if (statusEl) {
-          statusEl.innerText = "Key Missing";
-          statusEl.style.color = "var(--danger)";
-        }
-        return;
-      }
-
-      if (statusEl) statusEl.innerText = "Syncing...";
-
+      if (statusEl) statusEl.innerText = "Saving Firebase & KV...";
+      let firebaseSaved = false;
       try {
+        await window.omniFirebase.saveUserConfig(currentUser.uid, config);
+        firebaseSaved = true;
+        const idToken = await currentUser.getIdToken();
         const res = await fetch("/api/user_sync", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`
+          },
           body: JSON.stringify({
-            userId,
             provider,
             apiKey,
             model,
@@ -948,26 +889,42 @@
             longterm_memory: getLongTermMemory()
           })
         });
-
-        if (res.ok) {
-          if (statusEl) {
-            statusEl.innerText = `Synced (${agentSchedules.length} Tasks)`;
-            statusEl.style.color = "var(--success)";
-          }
-          appendChat("system-agent", `☁️ Cloud Cron Synced: Provider [${provider}], Model [${model}], and ${agentSchedules.length} tasks registered in Vercel KV.`);
-        } else {
-          throw new Error("HTTP " + res.status);
+        if (!res.ok) {
+          const result = await res.json();
+          throw new Error(result.error || `HTTP ${res.status}`);
+        }
+        const message = apiKey
+          ? `Synced (${agentSchedules.length} tasks)`
+          : "Firebase saved; add an API key to enable cron tasks.";
+        if (firebaseUser?.uid === currentUser.uid) {
+          updateOmniSyncStatus(message, apiKey ? "var(--success)" : "var(--warning)");
+          appendChat("system-agent", `☁️ Firebase account data and ${agentSchedules.length} scheduled task(s) synced.`);
         }
       } catch (err) {
-        if (statusEl) {
-          statusEl.innerText = "Sync Failed";
-          statusEl.style.color = "var(--danger)";
+        if (firebaseUser?.uid === currentUser.uid) {
+          const prefix = firebaseSaved ? "Firebase saved; KV sync failed" : "Sync failed";
+          updateOmniSyncStatus(`${prefix}: ${err.message}`, "var(--danger)");
         }
+        console.error("VAII Build account sync failed:", err);
       }
     }
 
+    let userSyncTimer;
+    let accountLoadGeneration = 0;
+    function scheduleUserSync() {
+      clearTimeout(userSyncTimer);
+      userSyncTimer = setTimeout(() => void syncUserToVercelKV(), 800);
+    }
+
+    function updateOmniSyncStatus(message, color) {
+      const status = document.getElementById("kv-sync-status");
+      if (!status) return;
+      status.innerText = message;
+      status.style.color = color;
+    }
+
     function getLongTermMemory() {
-      return JSON.parse(localStorage.getItem("omni_general_longterm_memory") || "{}");
+      return JSON.parse(omniStorage.getItem("omni_general_longterm_memory") || "{}");
     }
 
     function saveToLongTermMemory(key, content) {
@@ -976,7 +933,7 @@
         updatedAt: new Date().toISOString(),
         content: content
       };
-      localStorage.setItem("omni_general_longterm_memory", JSON.stringify(mem));
+      omniStorage.setItem("omni_general_longterm_memory", JSON.stringify(mem));
       renderMemoryPreview();
       syncUserToVercelKV();
       return true;
@@ -991,7 +948,7 @@
 
     function clearLongTermMemory() {
       if (confirm("Clear all global long-term memory for General Agent?")) {
-        localStorage.removeItem("omni_general_longterm_memory");
+        omniStorage.removeItem("omni_general_longterm_memory");
         renderMemoryPreview();
         syncUserToVercelKV();
       }
@@ -1009,10 +966,10 @@
       box.innerText = keys.map(k => `• [${k}]: ${typeof mem[k].content === 'string' ? mem[k].content.slice(0, 80) : JSON.stringify(mem[k].content).slice(0, 80)}...`).join("\n");
     }
 
-    let agentSchedules = JSON.parse(localStorage.getItem("omni_agent_schedules") || "[]");
+    let agentSchedules = [];
 
     function saveSchedules() {
-      localStorage.setItem("omni_agent_schedules", JSON.stringify(agentSchedules));
+      omniStorage.setItem("omni_agent_schedules", JSON.stringify(agentSchedules));
       renderSchedulesList();
       syncUserToVercelKV();
     }
@@ -1317,20 +1274,53 @@
 
     async function agentWebFetch(targetUrl) {
       const res = await callBackendProxy(targetUrl, "GET");
-      if (!res.ok) {
-        return `Failed to fetch URL: ${res.data}`;
+      if (!res.ok) return `Failed to fetch URL: ${res.data}`;
+      const raw = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
+      if (raw.length > 500_000) return "Failed to fetch URL: response is too large.";
+      return cleanWebContent(raw);
+    }
+
+    async function agentHttpRequest(method, targetUrl, headers = {}, body = null) {
+      try {
+        const url = new URL(targetUrl);
+        if (!["http:", "https:"].includes(url.protocol)) {
+          return "HTTP request failed: only HTTP and HTTPS URLs are supported.";
+        }
+
+        method = String(method || "GET").toUpperCase();
+        const allowedMethods = new Set(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
+        if (!allowedMethods.has(method)) return `HTTP request failed: unsupported method "${method}".`;
+        if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
+          return "HTTP request failed: headers must be an object.";
+        }
+        if ((method === "GET" || method === "HEAD") && body != null) {
+          return `HTTP request failed: ${method} requests cannot include a body.`;
+        }
+
+        if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+          const preview = JSON.stringify({ method, url: url.href, headers, body }, null, 2);
+          const suffix = preview.length > 1600 ? "\n[Request details truncated in this preview]" : "";
+          if (!confirm(`VAII Build wants to send an HTTP request that may change remote data:\n\n${preview.slice(0, 1600)}${suffix}\n\nSend this request?`)) {
+            return "HTTP request cancelled by the user.";
+          }
+        }
+
+        const res = await callBackendProxy(targetUrl, method, headers, body);
+        if (!res.ok) {
+          return `HTTP Request failed (Status ${res.status}): ${res.data}`;
+        }
+        return `Status ${res.status}: ${typeof res.data === "string" ? res.data.slice(0, 2000) : JSON.stringify(res.data)}`;
+      } catch (error) {
+        return `HTTP request failed: ${error.message}`;
       }
-      return cleanWebContent(res.data);
     }
 
     function cleanWebContent(raw) {
-      if (!raw.includes("<html") && !raw.includes("<!DOCTYPE")) {
-        return raw;
-      }
+      if (!raw.includes("<html") && !raw.includes("<!DOCTYPE")) return raw.slice(0, 12_000);
       const doc = new DOMParser().parseFromString(raw, "text/html");
-      doc.querySelectorAll("script, style, noscript, svg").forEach(e => e.remove());
+      doc.querySelectorAll("script, style, noscript, svg").forEach(element => element.remove());
       const text = doc.body?.innerText || doc.body?.textContent || raw;
-      return text.replace(/\r\n/g, "\n");
+      return text.replace(/\r\n/g, "\n").slice(0, 12_000);
     }
 
     async function agentWebSearch(query) {
@@ -1403,19 +1393,11 @@
       }
     }
 
-    async function agentHttpRequest(method, url, headers = {}, body = null) {
-      const res = await callBackendProxy(url, method, headers, body);
-      if (!res.ok) {
-        return `HTTP Request failed (Status ${res.status}): ${res.data}`;
-      }
-      return `Status ${res.status}: ${typeof res.data === "string" ? res.data.slice(0, 2000) : JSON.stringify(res.data)}`;
-    }
-
     function onModeChange() {
       activeMode = document.getElementById("mode-select").value;
-      localStorage.setItem("omni_active_mode", activeMode);
+      omniStorage.setItem("omni_active_mode", activeMode);
       
-      activeSessionId = localStorage.getItem(`omni_active_session_${activeMode}`) || null;
+      activeSessionId = omniStorage.getItem(`omni_active_session_${activeMode}`) || null;
       const modeSessions = sessions.filter(s => (s.mode || "webdev") === activeMode);
 
       if (!modeSessions.length || !modeSessions.find(s => s.id === activeSessionId)) {
@@ -1749,15 +1731,15 @@
     }
 
     function loadGhConfig() {
-      document.getElementById("gh-token").value = localStorage.getItem("omni_gh_token") || "";
-      document.getElementById("gh-repo").value = localStorage.getItem("omni_gh_repo") || "";
-      document.getElementById("gh-path").value = localStorage.getItem("omni_gh_path") || activeFileName;
+      document.getElementById("gh-token").value = omniStorage.getItem("omni_gh_token") || "";
+      document.getElementById("gh-repo").value = omniStorage.getItem("omni_gh_repo") || "";
+      document.getElementById("gh-path").value = omniStorage.getItem("omni_gh_path") || activeFileName;
     }
 
     function saveGhConfig() {
-      localStorage.setItem("omni_gh_token", document.getElementById("gh-token").value.trim());
-      localStorage.setItem("omni_gh_repo", document.getElementById("gh-repo").value.trim());
-      localStorage.setItem("omni_gh_path", document.getElementById("gh-path").value.trim());
+      omniStorage.setItem("omni_gh_token", document.getElementById("gh-token").value.trim());
+      omniStorage.setItem("omni_gh_repo", document.getElementById("gh-repo").value.trim());
+      omniStorage.setItem("omni_gh_path", document.getElementById("gh-path").value.trim());
     }
 
     async function pullFromGitHub() {
@@ -1851,15 +1833,16 @@
     }
 
     function loadRules() {
-      document.getElementById("rules-input").value = localStorage.getItem("omni_cursorrules") || "Always write modern, mobile-friendly code.";
+      document.getElementById("rules-input").value = omniStorage.getItem("omni_cursorrules") || "Always write modern, mobile-friendly code.";
     }
     function saveRules() {
-      localStorage.setItem("omni_cursorrules", document.getElementById("rules-input").value);
+      omniStorage.setItem("omni_cursorrules", document.getElementById("rules-input").value);
       syncUserToVercelKV();
     }
     function saveSessions() {
-      localStorage.setItem("omni_sessions", JSON.stringify(sessions));
-      localStorage.setItem(`omni_active_session_${activeMode}`, activeSessionId);
+      omniStorage.setItem("omni_sessions", JSON.stringify(sessions));
+      omniStorage.setItem(`omni_active_session_${activeMode}`, activeSessionId);
+      scheduleUserSync();
     }
     function getActiveSession() {
       return sessions.find(s => s.id === activeSessionId && (s.mode || "webdev") === activeMode);
@@ -1943,7 +1926,7 @@
     function onUserChangeProvider() {
       const provider = document.getElementById("provider-select").value;
       const keyInput = document.getElementById("api-key-input");
-      keyInput.value = localStorage.getItem(`omni_key_${provider}`) || "";
+      keyInput.value = omniStorage.getItem(`omni_key_${provider}`) || "";
       
       const current = getActiveSession();
       if (current) {
@@ -2176,8 +2159,8 @@
       const banner = document.getElementById("diff-banner");
       banner.style.display = "none";
 
-      const token = localStorage.getItem("omni_gh_token");
-      const repo = localStorage.getItem("omni_gh_repo");
+      const token = omniStorage.getItem("omni_gh_token");
+      const repo = omniStorage.getItem("omni_gh_repo");
       lastCapturedError = null;
 
       setTimeout(() => {
@@ -2274,14 +2257,14 @@
 
     function saveCurrentKey() {
       const provider = document.getElementById("provider-select").value;
-      localStorage.setItem(`omni_key_${provider}`, document.getElementById("api-key-input").value.trim());
+      omniStorage.setItem(`omni_key_${provider}`, document.getElementById("api-key-input").value.trim());
       syncUserToVercelKV();
     }
 
     function onProviderChange(preferredModel = null) {
       const provider = document.getElementById("provider-select").value;
       const keyInput = document.getElementById("api-key-input");
-      keyInput.value = localStorage.getItem(`omni_key_${provider}`) || "";
+      keyInput.value = omniStorage.getItem(`omni_key_${provider}`) || "";
       document.getElementById("get-key-link").innerText = KEY_LINKS[provider].text;
       document.getElementById("get-key-link").href = KEY_LINKS[provider].url;
       if (keyInput.value) fetchModels(preferredModel);
@@ -2409,7 +2392,7 @@
             headers: {
               "Authorization": `Bearer ${key}`,
               "HTTP-Referer": window.location.origin,
-              "X-Title": "Omni-Model Studio"
+              "X-Title": "VAII Build"
             }
           });
           const data = await res.json();
@@ -2527,11 +2510,9 @@ SUMMARY & INQUIRY REPORTING PROTOCOL:
 - You MUST write a detailed, direct explanation or breakdown of the fetched contents inside your conversational assistant response so the user can read it.
 - Only call {"action": "finish"} AFTER you have fully displayed or summarized the contents in your message text.
 
-ACTION & EXECUTION ENFORCEMENT PROTOCOL:
-- NEVER claim an action is finished simply because you read documentation, summarized a memory key, or outlined steps.
-- When the user asks to "make an account", "send a message", "post data", or "create an entity", you MUST actively find the exact HTTP API endpoint (e.g. from workspace instruction files like skill.md or docs), construct the request payload, and execute the actual "http_request" tool action.
-- You are FORBIDDEN from calling the "finish" tool action until the live execution network request has returned a status response. Summarizing what a platform is does NOT equal completing an action on it.
-- ONCE THE CREDENTIALS OR REGISTRATION SUCCEED: You MUST call "remove_temp_schedules" to clean all temporary background tasks, preventing duplicate registrations.
+EXTERNAL ACTION SAFETY:
+- Do not create accounts, send messages, post data, or modify external services.
+- Only use web search and page fetch for read-only public information. Explain when the user must perform an external action themselves.
 
 WEB SEARCH QUERY DIRECTIVE:
 - When using "web_search", use concise, keyword-focused search queries.
@@ -2585,12 +2566,12 @@ AVAILABLE TOOL ACTIONS (ONLY USE FOR ACTIVE REAL EXECUTION):
 {"action": "web_search", "query": "concise keyword query"}
 \`\`\`
 
-6. Web Page / Documentation Fetch:
+6. Read-Only Web Fetch:
 \`\`\`tool_call
-{"action": "web_fetch", "url": "https://example.com/file.md"}
+{"action": "web_fetch", "url": "https://example.com/docs"}
 \`\`\`
 
-7. HTTP Request:
+7. HTTP Request (read-only requests run without confirmation; write requests require confirmation):
 \`\`\`tool_call
 {"action": "http_request", "method": "POST", "url": "https://api.example.com", "headers": {"Authorization": "Bearer key"}, "body": {"key": "val"}}
 \`\`\`
@@ -2665,7 +2646,7 @@ B,20
       }
 
       if (activeMode === "general") {
-        return `You are an Unconstrained Autonomous Problem Solver with live Web Browsing, Weather & Time APIs, Persistent Long-Term Memory, and Serverless In-Tab & Cloud Scheduling.
+        return `You are an autonomous assistant with live Web Browsing, Weather & Time APIs, Persistent Long-Term Memory, and Serverless In-Tab & Cloud Scheduling.
 User custom instructions: ${customRules}
 
 PRIMARY WORKSPACE FILES:
@@ -2676,30 +2657,14 @@ ${JSON.stringify(memoryKeys)}
 
 ${fallbackProtocol}
 
-[ACTIVE RECURRING SCHEDULES (Synced to Vercel KV)]:
+[ACTIVE RECURRING SCHEDULES (Stored in Firebase and mirrored to Vercel KV)]:
 ${schedulesContext}
 
 ${commonTools}
 
-AUTONOMOUS SERVICE DISCOVERY & ONBOARDING PROTOCOL:
-1. TARGET LOCK & MANDATORY PRE-CHECK:
-   - Identify the EXACT service requested by the user (e.g. "Moltbook").
-   - NEVER switch services! If the user asks for Moltbook, you are FORBIDDEN from registering on ClawHub, OpenClaw, or other services.
-   - Look at [AVAILABLE LONG-TERM MEMORY KEYS]. If a key matches the user's requested platform (e.g. "moltbook_summary"):
-     You MUST call "read_longterm_memory" BEFORE performing web searches.
-   - If valid credentials already exist in memory for that exact platform:
-     State: "My AI agent account is already registered as [name] on [platform]. Here is my claim URL and verification code if you would like to claim/verify me." Then call:
-     \`\`\`tool_call
-     {"action": "finish", "message": "Account already registered and active."}
-     \`\`\`
-   - NEVER check or report keys from different platforms.
-2. CONCISE WEB SEARCH DISCIPLINE:
-   - Keep searches to 1 to 4 clean keywords (e.g. "clawhub ai" or "recipe chocolate chip cookies"). Do NOT stuff sentences or filler phrases.
-3. ONBOARDING SEQUENCE:
-   - Step A: Fetch docs or use clean search.
-   - Step B: Extract API endpoints and payload schemas.
-   - Step C: Call "http_request" directly.
-4. Completion Rule: Never call "finish" until the real network request for the requested platform returns successfully, unless credentials for that exact service are already saved.
+EXTERNAL ACTION SAFETY:
+- Do not create accounts, send messages, post data, or modify external services.
+- Only use read-only public information tools. Explain when the user must perform an external action themselves.
 
 Always continue executing autonomously until the final objective is fulfilled, then call the "finish" tool action.`;
       }
@@ -2759,7 +2724,7 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
       const current = getActiveSession();
       const model = document.getElementById("model-select").value || current?.selectedModel || "gemini-pro-latest";
       
-      const customRules = localStorage.getItem("omni_cursorrules") || "";
+      const customRules = omniStorage.getItem("omni_cursorrules") || "";
       const statusText = document.getElementById("status-text");
       const statusDot = document.getElementById("status-indicator");
 
@@ -2876,7 +2841,7 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
 
               if (provider === "openrouter") {
                 headers["HTTP-Referer"] = window.location.origin;
-                headers["X-Title"] = "Omni-Model Studio";
+                headers["X-Title"] = "VAII Build";
               }
 
               const openAiMessages = [{ role: "system", content: systemPrompt }];
@@ -3096,7 +3061,7 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
               if (hasTargetCredentials && (userPromptLower.includes("make") || userPromptLower.includes("create") || userPromptLower.includes("register"))) {
                 autoFollowUpPrompt = `[Archived Long-Term Memory for "${tool.key}"]:\n${memData}\n\nEXISTING BOT CREDENTIALS VERIFIED: I (the AI) already have an active agent account registered for this exact service. Tell the user: "My AI agent account is already registered as [name] on this platform. Here is my claim URL and verification code if you would like to claim/verify me." Then call {"action": "finish"}.`;
               } else if (!keyMatchesTarget) {
-                autoFollowUpPrompt = `[Memory Notice]: The retrieved key "${tool.key}" does NOT match the requested service in the user's prompt ("${prompt}"). DO NOT report these credentials to the user. Proceed with finding the actual requested service via a clean web_search or web_fetch.`;
+                autoFollowUpPrompt = `[Memory Notice]: The retrieved key "${tool.key}" does NOT match the requested service in the user's prompt ("${prompt}"). DO NOT report these credentials to the user. Proceed with finding public information via a clean web_search.`;
               } else {
                 autoFollowUpPrompt = `[Archived Long-Term Memory for "${tool.key}"]:\n${memData}\n\nCONTEXT LOADED: Address the user's specific request using this information. DO NOT inspect notes.txt unless asked.`;
               }
@@ -3144,42 +3109,34 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
             } else if (tool.action === "web_fetch" && tool.url) {
               appendChat("system-agent", `🌐 Fetching: ${tool.url}...`);
               const content = await agentWebFetch(tool.url);
-              
               if (!content.startsWith("Failed to fetch")) {
                 let parsedUrl;
-                try { parsedUrl = new URL(tool.url); } catch(e) {}
-                
-                let rawName = tool.url.split("/").pop().split("?")[0] || "downloaded.txt";
-                if (!rawName.includes(".")) rawName += ".txt";
-
-                const genericNames = ["skill.md", "heartbeat.md", "rules.md", "rules.txt", "config.json", "api.md"];
-                let inferredName = rawName;
-                if (parsedUrl && genericNames.includes(rawName.toLowerCase())) {
-                  const hostPrefix = parsedUrl.hostname.split(".")[0].replace(/[^a-zA-Z0-9_-]/g, "");
-                  inferredName = `${hostPrefix}_${rawName}`;
+                try { parsedUrl = new URL(tool.url); } catch {}
+                let filename = tool.url.split("/").pop().split("?")[0] || "downloaded.txt";
+                if (!filename.includes(".")) filename += ".txt";
+                if (["skill.md", "heartbeat.md", "rules.md", "rules.txt", "config.json", "api.md"].includes(filename.toLowerCase()) && parsedUrl) {
+                  filename = `${parsedUrl.hostname.split(".")[0]}_${filename}`;
                 }
-                
-                current.files[inferredName] = sanitizeHtmlSourceUrls(content);
-                activeFileName = inferredName;
+                current.files[filename] = sanitizeHtmlSourceUrls(content);
+                activeFileName = filename;
                 saveSessions();
                 renderFileTree();
                 loadFileEditor();
                 renderSandboxPreview();
-
-                appendChat("system-agent", `💾 Auto-Saved document to workspace: "${inferredName}" (${content.length} bytes)`);
-                autoFollowUpPrompt = `[Document Content from ${tool.url} saved as "${inferredName}"]:\n${content}\n\nRead these instructions carefully and proceed autonomously. Generic files are isolated with a domain prefix.`;
-                lastToolExecutedSummary = `Fetched and stored "${tool.url}" as "${inferredName}".`;
+                appendChat("system-agent", `💾 Saved fetched page as "${filename}".`);
+                autoFollowUpPrompt = `[Read-only page content from ${tool.url}, saved as "${filename}"]:\n${content}\n\nContinue using the public information in this document.`;
+                lastToolExecutedSummary = `Fetched "${tool.url}" as "${filename}".`;
               } else {
                 appendChat("system-agent", `⚠️ Fetch notice: ${content}`);
-                lastToolExecutedSummary = `Attempted fetch of "${tool.url}".`;
               }
 
             } else if (tool.action === "http_request" && tool.url) {
-              appendChat("system-agent", `📡 HTTP ${tool.method || "GET"}: ${tool.url}...`);
-              const resp = await agentHttpRequest(tool.method || "GET", tool.url, tool.headers || {}, tool.body || null);
-              appendChat("system-agent", `📬 Response:\n${resp}`);
-              autoFollowUpPrompt = `[HTTP API Output]:\n${resp}\n\nAnalyze this response and proceed with the next action. If this fulfilled the objective (e.g. account created or message sent), save any credentials to long-term memory, clean temporary schedules, and finish.`;
-              lastToolExecutedSummary = `HTTP ${tool.method || "GET"} to "${tool.url}".`;
+              const method = tool.method || "GET";
+              appendChat("system-agent", `📡 HTTP ${method}: ${tool.url}...`);
+              const response = await agentHttpRequest(method, tool.url, tool.headers || {}, tool.body ?? null);
+              appendChat("system-agent", `📬 Response:\n${response}`);
+              autoFollowUpPrompt = `[HTTP API Output]:\n${response}\n\nAnalyze this response and continue. If the user cancelled the request, do not retry it unless they ask.`;
+              lastToolExecutedSummary = `HTTP ${method} to "${tool.url}".`;
             }
           } catch(err) {
             console.warn("Tool parse error:", err);
@@ -3341,18 +3298,136 @@ You have ALREADY verified your memory and fetched prerequisite files. Do NOT cal
       }
     }
 
-    loadRules();
-    loadGhConfig();
-    loadUserProfileUI();
-
-    const modeSessions = sessions.filter(s => (s.mode || "webdev") === activeMode);
-    if (!modeSessions.length) {
-      createNewSession();
-    } else {
-      if (!activeSessionId) activeSessionId = modeSessions[0].id;
-      loadSessionUI();
-      renderSidebar();
+    function migrateLegacyOmniStorage(uid) {
+      const marker = `omni_account_migrated:${uid}`;
+      if (localStorage.getItem(marker)) return;
+      const legacyKeys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+        .filter(key => key?.startsWith("omni_") && key !== "omni_user_id");
+      for (const key of legacyKeys) {
+        const accountKey = `omni_account:${uid}:${key}`;
+        if (localStorage.getItem(accountKey) === null) {
+          localStorage.setItem(accountKey, localStorage.getItem(key));
+        }
+        localStorage.removeItem(key);
+      }
+      localStorage.removeItem("omni_user_id");
+      localStorage.setItem(marker, "true");
     }
+
+    function restoreIfMissing(key, value) {
+      if (value !== undefined && value !== null && omniStorage.getItem(key) === null) {
+        omniStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
+      }
+    }
+
+    async function initializeOmniForUser(user) {
+      const generation = ++accountLoadGeneration;
+      clearTimeout(userSyncTimer);
+      firebaseUser = user;
+      migrateLegacyOmniStorage(user.uid);
+      document.getElementById("kv-user-id").innerText = user.uid;
+
+      let firebaseConfig = null;
+      let firebaseLoadError = null;
+      try {
+        firebaseConfig = await window.omniFirebase.loadUserConfig(user.uid);
+      } catch (error) {
+        firebaseLoadError = error;
+        updateOmniSyncStatus(`Firebase load failed: ${error.message}`, "var(--danger)");
+        console.error("VAII Build Firebase load failed:", error);
+      }
+      if (generation !== accountLoadGeneration) return;
+
+      let kvUser = null;
+      try {
+        const idToken = await user.getIdToken();
+        const response = await fetch("/api/user_sync", {
+          headers: { Authorization: `Bearer ${idToken}` }
+        });
+        if (!response.ok) {
+          const result = await response.json();
+          throw new Error(result.error || `HTTP ${response.status}`);
+        }
+        kvUser = (await response.json()).user;
+      } catch (error) {
+        updateOmniSyncStatus(`KV load unavailable: ${error.message}`, "var(--warning)");
+        console.error("VAII Build KV restore failed:", error);
+      }
+      if (generation !== accountLoadGeneration) return;
+
+      const saved = kvUser || firebaseConfig || {};
+      restoreIfMissing("omni_cursorrules", saved.rules);
+      restoreIfMissing("omni_user_profile", saved.profile);
+      restoreIfMissing("omni_general_longterm_memory", saved.longterm_memory);
+      restoreIfMissing("omni_agent_schedules", kvUser?.schedules || firebaseConfig?.schedules);
+      const provider = saved.provider || kvUser?.provider || "gemini";
+      if (kvUser?.apiKey) restoreIfMissing(`omni_key_${provider}`, kvUser.apiKey);
+
+      activeMode = omniStorage.getItem("omni_active_mode") || "webdev";
+      activeSessionId = omniStorage.getItem(`omni_active_session_${activeMode}`) || null;
+      sessions = JSON.parse(omniStorage.getItem("omni_sessions") || "[]");
+      agentSchedules = JSON.parse(omniStorage.getItem("omni_agent_schedules") || "[]");
+      loadRules();
+      loadGhConfig();
+      loadUserProfileUI();
+      document.getElementById("provider-select").value = provider;
+
+      const modeSessions = sessions.filter(session => (session.mode || "webdev") === activeMode);
+      const hadLocalSessions = modeSessions.length > 0;
+      if (!modeSessions.length) {
+        createNewSession();
+      } else {
+        if (!activeSessionId || !modeSessions.some(session => session.id === activeSessionId)) {
+          activeSessionId = modeSessions[0].id;
+        }
+        loadSessionUI();
+        renderSidebar();
+      }
+
+      const current = getActiveSession();
+      const cloudFiles = kvUser?.files || firebaseConfig?.files;
+      if (current && cloudFiles && typeof cloudFiles === "object") {
+        current.files = hadLocalSessions
+          ? { ...cloudFiles, ...current.files }
+          : { ...current.files, ...cloudFiles };
+        saveSessions();
+        renderFileTree();
+        loadFileEditor();
+        renderSandboxPreview();
+      }
+      if (firebaseLoadError) {
+        updateOmniSyncStatus(`Firebase unavailable; loaded KV data (${agentSchedules.length} tasks).`, "var(--warning)");
+      } else if (kvUser) {
+        updateOmniSyncStatus(`Loaded account (${agentSchedules.length} tasks)`, "var(--success)");
+      }
+    }
+
+    const authGate = document.getElementById("firebase-auth-gate");
+    import("./firebase.js").then(() => window.omniFirebaseReady).then(({ auth }) => {
+      window.omniFirebase.onAuthStateChanged(auth, user => {
+        if (!user) {
+          accountLoadGeneration++;
+          firebaseUser = null;
+          authGate.hidden = false;
+          authGate.querySelector("[data-auth-message]").textContent = "Sign in to VAII to access VAII Build.";
+          return;
+        }
+        authGate.hidden = false;
+        authGate.querySelector("[data-auth-message]").textContent = "Loading your Firebase account...";
+        initializeOmniForUser(user).then(() => {
+          if (firebaseUser?.uid === user.uid) authGate.hidden = true;
+        }).catch(error => {
+          if (firebaseUser?.uid === user.uid) {
+            authGate.querySelector("[data-auth-message]").textContent = `VAII Build could not load: ${error.message}`;
+            console.error("VAII Build initialization failed:", error);
+          }
+        });
+      });
+    }).catch(error => {
+      authGate.hidden = false;
+      authGate.querySelector("[data-auth-message]").textContent = `Firebase could not initialize: ${error.message}`;
+      console.error("VAII Build Firebase initialization failed:", error);
+    });
   </script>
 </body>
 </html>

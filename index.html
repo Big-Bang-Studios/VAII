@@ -136,6 +136,38 @@
             border: 1px solid transparent;
         }
 
+        .omnimodel-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 2000;
+            display: none;
+            flex-direction: column;
+            background: #0f1117;
+        }
+
+        .omnimodel-overlay.open {
+            display: flex;
+        }
+
+        .omnimodel-overlay-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 8px 12px;
+            background: #1a1d26;
+            border-bottom: 1px solid #2e3444;
+            color: #f3f4f6;
+            font-weight: 700;
+        }
+
+        .omnimodel-overlay iframe {
+            flex: 1;
+            width: 100%;
+            min-height: 0;
+            border: 0;
+        }
+
         .nav-hub-btn:active {
             transform: scale(0.96);
         }
@@ -660,6 +692,9 @@
                         <button id="maps-launch-btn" class="nav-hub-btn" title="Open VAII Maps" style="background:#153044;border:1px solid #247aa5;color:#c7ecff;">
                             <span>🗺️</span> Maps
                         </button>
+                        <button id="omnimodel-launch-btn" class="nav-hub-btn" title="Open VAII Build" style="background:#292044;border:1px solid #7258c8;color:#dfd3ff;">
+                            <span>🧠</span> Build
+                        </button>
                     </div>
 
                     <!-- CHANGELOG DRAWER -->
@@ -973,6 +1008,7 @@
                         <div class="palette-item" data-cmd="/editor"><span>📝 /editor</span><span style="color:#666; font-size:0.75rem;">HTML live sandbox</span></div>
                         <div class="palette-item" data-cmd="/terminal"><span>💻 /terminal</span><span style="color:#666; font-size:0.75rem;">Launch sandbox</span></div>
                         <div class="palette-item" data-cmd="/school"><span>📚 /school</span><span style="color:#666; font-size:0.75rem;">VAII School assessments</span></div>
+                        <div class="palette-item" data-cmd="/vaii build"><span>🧠 /vaii build</span><span style="color:#666; font-size:0.75rem;">VAII Build workspace</span></div>
                         <div class="palette-item" data-cmd="/weather "><span>🌦 /weather</span><span style="color:#666; font-size:0.75rem;">Get local weather</span></div>
                         <div class="palette-item" data-cmd="/play "><span>🎵 /play</span><span style="color:#666; font-size:0.75rem;">Music stream</span></div>
                         <div class="palette-item" data-cmd="/movie "><span>🎬 /movie</span><span style="color:#666; font-size:0.75rem;">Search films</span></div>
@@ -1003,6 +1039,13 @@
                         <button id="logout-action-btn" class="logout-btn">Log Out</button>
                     </div>
                 </section>
+                <div id="omnimodel-overlay" class="omnimodel-overlay" role="dialog" aria-modal="true" aria-label="VAII Build">
+                    <div class="omnimodel-overlay-header">
+                        <span>🧠 VAII Build</span>
+                        <button id="omnimodel-close-btn" type="button" aria-label="Close VAII Build" style="background:#252a36;border:1px solid #4b5563;color:#fff;padding:6px 12px;border-radius:6px;cursor:pointer;">Close ✕</button>
+                    </div>
+                    <iframe id="omnimodel-frame" title="VAII Build workspace" loading="lazy"></iframe>
+                </div>
             </div>
         </main>
     </div>

@@ -84,6 +84,7 @@ const COMMANDS = [
     { aliases: ["reserve", "reservation", "order", "find"], syntax: "[reserve|order|find] [food or restaurant] [city]", examples: ["reserve sushi New York", "order pizza Orlando"], mode: "argument" },
     { aliases: ["weather", "forecast", "weather report", "weather in", "weather for", "forecast for", "temperature in", "current weather in", "weather like in", "the weather in", "find the weather in", "what is the weather in", "what's the weather in", "whats the weather in", "what's the temperature in"], syntax: "weather [optional city]", examples: ["weather", "weather in London", "what's the weather in Tokyo"], mode: "optional" },
     { aliases: ["school", "vaii school", "classroom"], syntax: "school", examples: ["school", "vaii school"], mode: "none" },
+    { aliases: ["vaii build", "vaii-build", "omni", "omnimodel", "omni model"], syntax: "vaii build", examples: ["vaii build", "omni"], mode: "none" },
     { aliases: ["map", "map of", "show map", "show me a map of", "show a map of"], syntax: "map of [place]", examples: ["map of Tokyo", "show me a map of Paris"], mode: "argument" },
     { aliases: ["time in", "clock", "current time in", "the current time in", "what time is it in"], syntax: "time in [city]", examples: ["time in London", "what time is it in Tokyo"], mode: "argument" },
     { aliases: ["sunrise", "sunset", "sunrise time", "sunset time"], syntax: "[sunrise|sunset] [optional city]", examples: ["sunrise", "sunset in Tokyo"], mode: "optional" },
