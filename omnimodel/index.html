@@ -740,6 +740,14 @@
       }
     };
 
+    function requestHttpPermissionAtStartup() {
+      if (httpRequestPermissionAsked) return;
+      httpRequestPermissionAsked = true;
+      httpRequestsAllowedForSession = confirm(
+        "Allow VAII Build's agent to send HTTP requests during this session? This includes requests that can create, update, or delete remote data. Choose Cancel to keep HTTP requests disabled. No per-request prompts will appear."
+      );
+    }
+
     const CDN_TAGS = {
       tailwind: '<script src="https://cdn.tailwindcss.com"><\/script>',
       lucide: '<script src="https://unpkg.com/lucide@latest"><\/script>',
@@ -757,6 +765,8 @@
     };
 
     let firebaseUser = null;
+    let httpRequestPermissionAsked = false;
+    let httpRequestsAllowedForSession = false;
     let sessions = [];
     let activeMode = "webdev";
     let activeSessionId = null;
@@ -1296,13 +1306,8 @@
         if ((method === "GET" || method === "HEAD") && body != null) {
           return `HTTP request failed: ${method} requests cannot include a body.`;
         }
-
-        if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-          const preview = JSON.stringify({ method, url: url.href, headers, body }, null, 2);
-          const suffix = preview.length > 1600 ? "\n[Request details truncated in this preview]" : "";
-          if (!confirm(`VAII Build wants to send an HTTP request that may change remote data:\n\n${preview.slice(0, 1600)}${suffix}\n\nSend this request?`)) {
-            return "HTTP request cancelled by the user.";
-          }
+        if (!httpRequestsAllowedForSession) {
+          return "HTTP requests are disabled for this session. Reload VAII Build and allow HTTP requests at startup to enable them.";
         }
 
         const res = await callBackendProxy(targetUrl, method, headers, body);
@@ -2571,7 +2576,7 @@ AVAILABLE TOOL ACTIONS (ONLY USE FOR ACTIVE REAL EXECUTION):
 {"action": "web_fetch", "url": "https://example.com/docs"}
 \`\`\`
 
-7. HTTP Request (read-only requests run without confirmation; write requests require confirmation):
+7. HTTP Request (enabled once at session startup; do not retry if disabled):
 \`\`\`tool_call
 {"action": "http_request", "method": "POST", "url": "https://api.example.com", "headers": {"Authorization": "Bearer key"}, "body": {"key": "val"}}
 \`\`\`
@@ -3135,7 +3140,7 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
               appendChat("system-agent", `📡 HTTP ${method}: ${tool.url}...`);
               const response = await agentHttpRequest(method, tool.url, tool.headers || {}, tool.body ?? null);
               appendChat("system-agent", `📬 Response:\n${response}`);
-              autoFollowUpPrompt = `[HTTP API Output]:\n${response}\n\nAnalyze this response and continue. If the user cancelled the request, do not retry it unless they ask.`;
+              autoFollowUpPrompt = `[HTTP API Output]:\n${response}\n\nAnalyze this response and continue. If HTTP requests are disabled, explain that to the user and do not retry unless they reload VAII Build and enable requests.`;
               lastToolExecutedSummary = `HTTP ${method} to "${tool.url}".`;
             }
           } catch(err) {
@@ -3324,6 +3329,7 @@ You have ALREADY verified your memory and fetched prerequisite files. Do NOT cal
       const generation = ++accountLoadGeneration;
       clearTimeout(userSyncTimer);
       firebaseUser = user;
+      requestHttpPermissionAtStartup();
       migrateLegacyOmniStorage(user.uid);
       document.getElementById("kv-user-id").innerText = user.uid;
 
