@@ -18,6 +18,7 @@ test("native command aliases normalize to supported command syntax", () => {
     assert.equal(normalizeNativeCommand("classroom"), "school");
     assert.equal(normalizeNativeCommand("vaii build"), "vaii build");
     assert.equal(normalizeNativeCommand("vaii-build"), "vaii build");
+    assert.equal(normalizeNativeCommand("build"), "vaii build");
     assert.equal(normalizeNativeCommand("omnimodel"), "vaii build");
     assert.equal(normalizeNativeCommand("omni model"), "vaii build");
     assert.equal(getNativeCommandSyntaxIssue("vaii build"), null);

@@ -7513,7 +7513,7 @@ executeActionBtn?.addEventListener('click', () => {
         openVAiiSchool();
         return;
     }
-    if (["vaii build", "vaii-build", "/vaii build", "/vaii-build", "omni", "omnimodel", "omni model", "/omni", "/omnimodel"].includes(query.toLowerCase())) {
+    if (["build", "/build", "vaii build", "vaii-build", "/vaii build", "/vaii-build", "omni", "omnimodel", "omni model", "/omni", "/omnimodel"].includes(query.toLowerCase())) {
         if (hubInput) hubInput.value = "";
         openOmniModel();
         return;
@@ -7538,7 +7538,7 @@ executeActionBtn?.addEventListener('click', () => {
             openVAiiSchool();
             return;
         }
-        if (lq === "vaii build" || lq === "vaii-build" || lq === "omni" || lq === "omnimodel") {
+        if (lq === "build" || lq === "vaii build" || lq === "vaii-build" || lq === "omni" || lq === "omnimodel") {
             openOmniModel();
             return;
         }
