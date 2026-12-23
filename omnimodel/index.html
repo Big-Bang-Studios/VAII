@@ -106,8 +106,8 @@
       display: none !important;
     }
 
-    main { flex: 1; position: relative; overflow: hidden; }
-    .view-panel { position: absolute; inset: 0; display: none; flex-direction: column; }
+    main { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+    .view-panel { position: absolute; inset: 0; display: none; flex-direction: column; min-height: 0; }
     .view-panel.active { display: flex; }
 
     .panel-header {
@@ -193,6 +193,7 @@
 
     .input-row {
       display: flex;
+      flex-shrink: 0;
       padding: 10px;
       background: var(--card);
       border-top: 1px solid var(--border);
@@ -462,7 +463,7 @@
       body.immersive-preview header,
       body.immersive-preview .nav-tabs { display: flex !important; }
       .nav-tabs { display: none; }
-      main { display: grid; grid-template-columns: 380px 1fr 1fr; height: 100%; }
+      main { display: grid; grid-template-columns: 380px minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
       .view-panel { position: relative !important; inset: auto !important; display: flex !important; border-right: 1px solid var(--border); width: auto !important; height: auto !important; }
       .view-panel:last-child { border-right: none; }
       .preview-floating-bar { display: none; }
