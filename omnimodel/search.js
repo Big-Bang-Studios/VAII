@@ -61,3 +61,23 @@ export function parseBingSearchResults(html, limit = 5) {
 
   return results;
 }
+
+export async function fetchBingSearchResults(query, fetchImpl = globalThis.fetch) {
+  const searchUrl = `https://www.bing.com/search?q=${encodeURIComponent(query)}`;
+  const proxyUrl = `/api/proxy?url=${encodeURIComponent(searchUrl)}`;
+  const response = await fetchImpl(proxyUrl, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(9_000)
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload.message || payload.error || `Search proxy returned HTTP ${response.status}.`);
+  }
+  if (typeof payload.contents !== "string") {
+    throw new Error("Search proxy returned an unsupported response.");
+  }
+
+  const results = parseBingSearchResults(payload.contents);
+  if (!results.length) throw new Error(`Bing returned no parseable results for "${query}".`);
+  return results;
+}

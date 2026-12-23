@@ -1336,14 +1336,8 @@
         const meaningfulWords = words.filter(w => !stopWords.has(w.toLowerCase()));
         const cleanQuery = (meaningfulWords.length > 0 ? meaningfulWords.slice(0, 5) : words.slice(0, 4)).join(" ");
 
-        const searchUrl = `https://www.bing.com/search?q=${encodeURIComponent(cleanQuery)}`;
-        const response = await callBackendProxy(searchUrl, "GET");
-        if (!response.ok) return `Web search failed: ${response.data}`;
-        if (typeof response.data !== "string") return "Web search failed: the provider returned an unsupported response.";
-
-        const { parseBingSearchResults } = await import("./search.js");
-        const results = parseBingSearchResults(response.data);
-        if (!results.length) return `Bing returned no parseable results for "${cleanQuery}".`;
+        const { fetchBingSearchResults } = await import("./search.js");
+        const results = await fetchBingSearchResults(cleanQuery);
         return results.map(result =>
           `• **${result.title}**: ${result.snippet || "No description provided."} (${result.url})`
         ).join("\n\n");
