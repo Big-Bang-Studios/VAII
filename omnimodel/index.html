@@ -1213,26 +1213,24 @@
     }
 
     async function callBackendProxy(targetUrl, method = "GET", headers = {}, body = null) {
-      const payload = { targetUrl, method: method.toUpperCase(), headers, body };
+      if (method.toUpperCase() === "GET" && Object.keys(headers).length === 0 && body == null) {
+        try {
+          const nodeRes = await fetch(`/api/proxy?url=${encodeURIComponent(targetUrl)}`, {
+            headers: { Accept: "application/json, text/html, text/plain, */*" }
+          });
 
-      try {
-        const nodeRes = await fetch("/api/proxy", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        });
-
-        if (nodeRes.ok) {
-          const contentType = nodeRes.headers.get("content-type") || "";
-          if (contentType.includes("application/json")) {
-            const json = await nodeRes.json();
-            return { ok: true, status: nodeRes.status, data: json.contents || JSON.stringify(json) };
-          } else {
-            const text = await nodeRes.text();
-            return { ok: true, status: nodeRes.status, data: text };
+          if (nodeRes.ok) {
+            const contentType = nodeRes.headers.get("content-type") || "";
+            if (contentType.includes("application/json")) {
+              const json = await nodeRes.json();
+              return { ok: true, status: nodeRes.status, data: json.contents || JSON.stringify(json) };
+            } else {
+              const text = await nodeRes.text();
+              return { ok: true, status: nodeRes.status, data: text };
+            }
           }
-        }
-      } catch (nodeErr) {}
+        } catch (nodeErr) {}
+      }
 
       try {
         const directOpts = {

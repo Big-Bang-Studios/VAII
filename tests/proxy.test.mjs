@@ -80,6 +80,30 @@ test("Nominatim proxy requests identify VAII Maps", async () => {
     }
 });
 
+test("generic proxy returns HTML pages as contents for web search", async () => {
+    const originalFetch = globalThis.fetch;
+    const html = "<html><body><h1>Search result</h1></body></html>";
+    globalThis.fetch = async () => ({
+        ok: true,
+        headers: { get: name => name === "content-type" ? "text/html; charset=utf-8" : null },
+        text: async () => html
+    });
+
+    try {
+        const response = createResponse();
+        await proxyHandler({
+            method: "GET",
+            headers: { origin: "https://vaii-two.vercel.app" },
+            query: { url: "https://www.google.com/search?q=example" }
+        }, response);
+
+        assert.equal(response.statusCode, 200);
+        assert.deepEqual(response.body, { contents: html });
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
 test("WordPress salts proxy uses the fixed upstream and disables caching", async () => {
     const originalFetch = globalThis.fetch;
     let requestedUrl;

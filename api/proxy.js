@@ -244,10 +244,15 @@ export default async function handler(req, res) {
                 headers['User-Agent'] = 'VAII Maps/1.0 (https://vaii-two.vercel.app)';
             }
             const targetRes = await fetch(decodedUrl, {
-                headers
+                headers,
+                signal: AbortSignal.timeout(8_000)
             });
             if (!targetRes.ok) {
                 return res.status(targetRes.status).json({ error: `Upstream returned ${targetRes.status}` });
+            }
+            const contentType = targetRes.headers?.get('content-type') || '';
+            if (contentType && !contentType.toLowerCase().includes('json')) {
+                return res.status(200).json({ contents: await targetRes.text() });
             }
             const data = await targetRes.json();
             return res.status(200).json(data);
