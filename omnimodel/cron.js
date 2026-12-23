@@ -501,8 +501,10 @@ Always continue executing autonomously until the final objective is fulfilled, t
 
                   if (tool.action === "finish") {
                     taskDone = true;
+                    autoFollowUpPrompt = "";
                     lastToolExecutedSummary = `Finished mission: ${tool.message ? tool.message : "Done"}`;
                     userConfig.schedules = userConfig.schedules.filter(s => !s.id.startsWith("task_bg_"));
+                    break;
                   } else if (tool.action === "save_user_profile" && tool.updates) {
                     userProfile = { ...userProfile, ...tool.updates };
                     autoFollowUpPrompt = `[User Details Profile Updated]: ${JSON.stringify(userProfile)}\n\nUse this context to proceed.`;

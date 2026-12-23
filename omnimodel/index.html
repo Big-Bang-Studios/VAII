@@ -2973,10 +2973,12 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
 
             if (tool.action === "finish") {
               agentExplicitFinished = true;
+              autoFollowUpPrompt = "";
               renderAgentPlan(null);
               appendChat("system-agent", `🏁 AI Mission Complete: ${tool.message ?? "Done!"}`);
               cleanupTempSchedules();
               lastToolExecutedSummary = `Finished mission: ${tool.message ?? "Done"}`;
+              break;
 
             } else if (tool.action === "save_user_profile" && tool.updates) {
               const updated = saveUserProfile(tool.updates);
