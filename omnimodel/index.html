@@ -1336,61 +1336,17 @@
         const meaningfulWords = words.filter(w => !stopWords.has(w.toLowerCase()));
         const cleanQuery = (meaningfulWords.length > 0 ? meaningfulWords.slice(0, 5) : words.slice(0, 4)).join(" ");
 
-        const encoded = encodeURIComponent(cleanQuery);
-        const googleUrl = `https://www.google.com/search?q=${encoded}&hl=en&gl=us&num=7`;
-        const res = await callBackendProxy(googleUrl, "GET");
+        const searchUrl = `https://www.bing.com/search?q=${encodeURIComponent(cleanQuery)}`;
+        const response = await callBackendProxy(searchUrl, "GET");
+        if (!response.ok) return `Web search failed: ${response.data}`;
+        if (typeof response.data !== "string") return "Web search failed: the provider returned an unsupported response.";
 
-        if (res.ok && typeof res.data === "string" && res.data.length > 500) {
-          const doc = new DOMParser().parseFromString(res.data, "text/html");
-          const results = [];
-          const resultBlocks = doc.querySelectorAll("div.MjjYud, div.g, div.tF2C2");
-
-          resultBlocks.forEach(block => {
-            if (results.length >= 5) return;
-            const titleEl = block.querySelector("h3");
-            const linkEl = block.querySelector("a[href^='http']");
-            const snippetEl = block.querySelector("div.VwiC3b, div[style*='-webkit-line-clamp'], span.aCOpRe") || 
-                              block.querySelector("div[data-snf], div[data-sncf]");
-
-            const title = titleEl ? titleEl.textContent.trim() : "";
-            const href = linkEl ? linkEl.getAttribute("href") : "";
-            const rawSnippet = snippetEl ? snippetEl.textContent.trim() : "";
-            const snippet = rawSnippet ? rawSnippet : "No description provided.";
-
-            if (title && href && !href.includes("google.com/search")) {
-              results.push(`• **${title}**: ${snippet} (${href})`);
-            }
-          });
-
-          if (results.length > 0) return results.join("\n\n");
-        }
-
-        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encoded}`;
-        const ddgRes = await callBackendProxy(ddgUrl, "GET");
-        if (ddgRes.ok && typeof ddgRes.data === "string") {
-          const doc = new DOMParser().parseFromString(ddgRes.data, "text/html");
-          const links = doc.querySelectorAll(".result__body");
-          const ddgResults = [];
-
-          links.forEach((el, i) => {
-            if (i >= 5) return;
-            const titleEl = el.querySelector(".result__title");
-            const snippetEl = el.querySelector(".result__snippet");
-            const urlEl = el.querySelector(".result__url");
-
-            const title = titleEl ? titleEl.textContent.trim() : "";
-            const snippet = snippetEl ? snippetEl.textContent.trim() : "";
-            const rawUrl = urlEl ? urlEl.getAttribute("href") || urlEl.textContent.trim() : "";
-
-            if (title && snippet) {
-              ddgResults.push(`• **${title}**: ${snippet} (${rawUrl})`);
-            }
-          });
-
-          if (ddgResults.length > 0) return ddgResults.join("\n\n");
-        }
-
-        return `No direct search matches found for "${cleanQuery}".`;
+        const { parseBingSearchResults } = await import("./search.js");
+        const results = parseBingSearchResults(response.data);
+        if (!results.length) return `Bing returned no parseable results for "${cleanQuery}".`;
+        return results.map(result =>
+          `• **${result.title}**: ${result.snippet || "No description provided."} (${result.url})`
+        ).join("\n\n");
       } catch (err) {
         return `Search error: ${err.message}`;
       }

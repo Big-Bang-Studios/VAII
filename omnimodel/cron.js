@@ -2,6 +2,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { parseBingSearchResults } from "./search.js";
 
 function isPublicAddress(address) {
   if (isIP(address) === 4) {
@@ -168,53 +169,21 @@ export default async function handler(req, res) {
         const meaningfulWords = words.filter(w => !stopWords.has(w.toLowerCase()));
         const cleanQuery = (meaningfulWords.length > 0 ? meaningfulWords.slice(0, 5) : words.slice(0, 4)).join(" ");
 
-        const encoded = encodeURIComponent(cleanQuery);
-        const googleUrl = `https://www.google.com/search?q=${encoded}&hl=en&gl=us&num=7`;
-        const res = await fetch(googleUrl, {
+        const searchUrl = `https://www.bing.com/search?q=${encodeURIComponent(cleanQuery)}`;
+        const response = await fetch(searchUrl, {
           headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9"
-          }
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml"
+          },
+          signal: AbortSignal.timeout(8_000)
         });
+        if (!response.ok) return `Web search failed: Bing returned HTTP ${response.status}.`;
 
-        if (res.ok) {
-          const html = await res.text();
-          const blockRegex = /<div class="(?:MjjYud|g|tF2C2)"[\s\S]*?<h3[^>]*>([\s\S]*?)<\/h3>[\s\S]*?<a[^>]+href="(https?:\/\/[^"]+)"[\s\S]*?(?:<div class="VwiC3b[^"]*"[^>]*>([\s\S]*?)<\/div>|)/g;
-          let match;
-          const results = [];
-
-          while ((match = blockRegex.exec(html)) !== null && results.length < 5) {
-            const title = match[1].replace(/<[^>]+>/g, "").trim();
-            const href = match[2];
-            const rawSnippet = match[3] ? match[3].replace(/<[^>]+>/g, "").trim() : "";
-            const snippet = rawSnippet ? rawSnippet : "No description.";
-            if (title && href && !href.includes("google.com/search")) {
-              results.push(`• **${title}**: ${snippet} (${href})`);
-            }
-          }
-          if (results.length) return results.join("\n\n");
-        }
-
-        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encoded}`;
-        const ddgRes = await fetch(ddgUrl, {
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-          }
-        });
-
-        if (ddgRes.ok) {
-          const ddgHtml = await ddgRes.text();
-          const snippetMatches = [...ddgHtml.matchAll(/class="result__snippet[^"]*">([\s\S]*?)<\/a>/g)];
-          let results = [];
-          for (let i = 0; i < Math.min(snippetMatches.length, 5); i++) {
-            const snippet = snippetMatches[i][1].replace(/<[^>]+>/g, "").trim();
-            if (snippet) results.push(`• ${snippet}`);
-          }
-          if (results.length) return results.join("\n\n");
-        }
-
-        return `No direct search matches found for "${cleanQuery}".`;
+        const results = parseBingSearchResults(await response.text());
+        if (!results.length) return `Bing returned no parseable results for "${cleanQuery}".`;
+        return results.map(result =>
+          `• ${result.title}: ${result.snippet || "No description."} (${result.url})`
+        ).join("\n\n");
       } catch (err) {
         return `Search error: ${err.message}`;
       }
