@@ -2780,6 +2780,7 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
       activeAbortController = new AbortController();
       const timeoutId = setTimeout(() => activeAbortController.abort(), 90000);
 
+      let continueAfterGeneration = false;
       try {
         let reply = "";
         let retries = 2;
@@ -3216,11 +3217,7 @@ You have ALREADY verified your memory and fetched prerequisite files. Do NOT cal
 
           setLoopUI(true);
           promptInput.value = autoFollowUpPrompt;
-          setTimeout(() => {
-            if (isAutoLooping) {
-              sendMessage();
-            }
-          }, 2500);
+          continueAfterGeneration = true;
         } else {
           renderAgentPlan(null);
           setLoopUI(false);
@@ -3257,6 +3254,11 @@ You have ALREADY verified your memory and fetched prerequisite files. Do NOT cal
       } finally {
         isGenerating = false;
         activeAbortController = null;
+        if (continueAfterGeneration && isAutoLooping) {
+          setTimeout(() => {
+            if (isAutoLooping) sendMessage();
+          }, 2500);
+        }
       }
     }
 
