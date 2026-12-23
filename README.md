@@ -1,7 +1,7 @@
 # ⚡ VAII
 > **Virtual Assistant with Internet Integrations**
 
-VAII is a lightweight, frontend-only web application designed to act as a localized, multi-modal smart assistant. Built entirely on vanilla JavaScript (ES6 Modules), HTML5, and CSS3, it bypasses the need for heavy backend frameworks by interacting directly with a matrix of client-safe REST APIs and Google Cloud services.
+VAII is a lightweight, frontend and backend web application designed to act as a localized, multi-modal smart assistant. Built entirely on vanilla JavaScript (ES6 Modules), HTML5, and CSS3, it bypasses the need for heavy backend frameworks by interacting directly with a matrix of client-safe REST APIs and Google Cloud services.
 
 The architecture is divided into two distinct processing engines: **VAII Native** (for live, widget-based web utilities and interactive telemetry) and the **Gemini Ecosystem** (for persistent, text-based conversational memory).
 
