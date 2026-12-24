@@ -82,11 +82,9 @@ An isolated conversational layer designed for multi-turn conversational reasonin
 
 ---
 
-## ⚠️ APK Compilation Warning
+## ⚠️ APK Installation Warning 
 
-There is no officially distributed APK or public API key set for VAII. Compiling a local instance of VAII into an Android APK using standard web-to-APK wrappers (such as AppsGeyser or basic Android WebViews) **will fail at the login screen.**
-
-Google Cloud security policies (`Error 403: disallowed_useragent`) block OAuth sign-in flows inside embedded WebViews to prevent keystroke interception.
+There is no officially distributed APK or public API key set for VAII. Compiling a local instance of VAII into an Android APK using standard web-to-APK wrappers (such as AppsGeyser or basic Android WebViews) or downloading a VAII APK will probably succeed at the login screen, but most likely contain ads, VAII is ad-free so if we made an officially APK it would not have ads either.
 
 ---
 
