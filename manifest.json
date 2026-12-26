@@ -4,8 +4,8 @@
   "description": "Virtual Assistant with Internet Integrations",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0d1117",
-  "theme_color": "#0d1117",
+  "background_color": "#121212",
+  "theme_color": "#121212",
   "icons": [
     {
       "src": "/icon-192.png",
