@@ -4,6 +4,15 @@ const TEACHERS_KEY = "vaii_school_teachers_v1";
 const SCHOOL_NAME_KEY = "vaii_school_display_name_v1";
 const ACTIVE_ASSESSMENTS_KEY = "vaii_school_active_assessments_v1";
 const SUBJECTS = ["math", "ela", "science"];
+const ASSESSMENT_FETCH_RETRY_DELAYS = [300, 900];
+const TRANSIENT_FIRESTORE_ERROR_CODES = new Set([
+    "aborted",
+    "deadline-exceeded",
+    "internal",
+    "resource-exhausted",
+    "unavailable",
+    "unknown"
+]);
 
 let firebaseApp = null;
 let firebaseAuth = null;
@@ -736,6 +745,36 @@ async function leaveFromLink(user) {
     return true;
 }
 
+export async function withAssessmentFetchRetry(fetchAssessments, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await fetchAssessments();
+        } catch (error) {
+            if (!TRANSIENT_FIRESTORE_ERROR_CODES.has(error?.code) || attempt >= ASSESSMENT_FETCH_RETRY_DELAYS.length) {
+                throw error;
+            }
+            await wait(ASSESSMENT_FETCH_RETRY_DELAYS[attempt]);
+        }
+    }
+}
+
+async function countPendingAssessments(firestore, user) {
+    const linkedTeacherSnapshots = await firestore.getDocs(firestore.query(
+        firestore.collection(firestore.db, "vaii_schools"),
+        firestore.where("students", "array-contains", user.uid)
+    ));
+    const pendingByTeacher = await Promise.all(linkedTeacherSnapshots.docs.map(async teacher => {
+        const assessments = await firestore.getDocs(firestore.collection(firestore.db, "vaii_schools", teacher.id, "assessments"));
+        return Promise.all(assessments.docs.map(async assessment => {
+            const submission = await firestore.getDoc(firestore.doc(
+                firestore.db, "vaii_schools", teacher.id, "assessments", assessment.id, "submissions", user.uid
+            ));
+            return !submission.exists();
+        }));
+    }));
+    return pendingByTeacher.flat().filter(Boolean).length;
+}
+
 async function refreshPendingAssessments() {
     const user = firebaseAuth?.currentUser;
     if (!user) {
@@ -743,18 +782,7 @@ async function refreshPendingAssessments() {
         return 0;
     }
     const firestore = await getFirestore();
-    const linkedTeacherSnapshots = await firestore.getDocs(firestore.query(
-        firestore.collection(firestore.db, "vaii_schools"),
-        firestore.where("students", "array-contains", user.uid)
-    ));
-    let pendingCount = 0;
-    for (const teacher of linkedTeacherSnapshots.docs) {
-        const assessments = await firestore.getDocs(firestore.collection(firestore.db, "vaii_schools", teacher.id, "assessments"));
-        for (const assessment of assessments.docs) {
-            const submission = await firestore.getDoc(firestore.doc(firestore.db, "vaii_schools", teacher.id, "assessments", assessment.id, "submissions", user.uid));
-            if (!submission.exists()) pendingCount++;
-        }
-    }
+    const pendingCount = await withAssessmentFetchRetry(() => countPendingAssessments(firestore, user));
     setPendingAssessmentCount(pendingCount);
     return pendingCount;
 }

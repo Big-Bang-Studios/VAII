@@ -5,7 +5,7 @@ import test from "node:test";
 
 const schoolSource = await readFile(fileURLToPath(new URL("../school.js", import.meta.url)), "utf8");
 const schoolModule = await import(`data:text/javascript;base64,${Buffer.from(schoolSource).toString("base64")}`);
-const { getAssessmentState, getSchoolDisplayName, normalizeAssessmentQuestions, scoreAssessment } = schoolModule;
+const { getAssessmentState, getSchoolDisplayName, normalizeAssessmentQuestions, scoreAssessment, withAssessmentFetchRetry } = schoolModule;
 
 test("School display name is independent from the chat name", () => {
     assert.equal(
@@ -86,6 +86,30 @@ test("assessment scoring counts only matching correct answer indexes", () => {
     ];
     assert.deepEqual(scoreAssessment(questions, [1, 0]), { score: 1, totalQuestions: 2, reviewCount: 0 });
     assert.throws(() => scoreAssessment(questions, [1]), /match the assessment question count/);
+});
+
+test("initial assessment fetch retries transient Firestore errors", async () => {
+    let attempts = 0;
+    const waited = [];
+    const count = await withAssessmentFetchRetry(async () => {
+        attempts++;
+        if (attempts === 1) throw Object.assign(new Error("Temporary Firestore outage"), { code: "unavailable" });
+        return 2;
+    }, async delay => waited.push(delay));
+
+    assert.equal(count, 2);
+    assert.equal(attempts, 2);
+    assert.deepEqual(waited, [300]);
+});
+
+test("initial assessment fetch does not retry permanent Firestore errors", async () => {
+    let attempts = 0;
+    await assert.rejects(withAssessmentFetchRetry(async () => {
+        attempts++;
+        throw Object.assign(new Error("Missing permission"), { code: "permission-denied" });
+    }, async () => {}), /Missing permission/);
+
+    assert.equal(attempts, 1);
 });
 
 test("assessment scoring auto-grades written math and excludes teacher-review answers", () => {
