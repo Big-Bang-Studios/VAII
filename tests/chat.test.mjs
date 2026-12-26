@@ -344,7 +344,7 @@ test("ending a room marks it ended for both participants", async () => {
         async getDoc() {
             return {
                 exists: () => true,
-                data: () => ({ participants: ["uid-a", "uid-b"] })
+                data: () => ({ participants: ["uid-a", "uid-b"], keyId: alternateInviteId })
             };
         },
         async updateDoc(reference, data) {

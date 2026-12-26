@@ -1497,8 +1497,10 @@ async function selectContact(contact, inviteOverride = null) {
     updateLocationShareButton();
     setStatus("Establishing encrypted connection…");
 
+    let authenticatedUid = null;
     try {
         const user = await getAuthenticatedUser();
+        authenticatedUid = user.uid;
         if (overlay.hidden || activeContact?.id !== contact.id) return;
         if (user.uid === contact.id) {
             throw new Error("You cannot start a chat with your own Firebase UID.");
@@ -1593,10 +1595,18 @@ async function selectContact(contact, inviteOverride = null) {
             }
         });
     } catch (error) {
+        if (overlay.hidden || activeContact?.id !== contact.id) return;
         if (error.message === "This chat room has ended and cannot be reopened.") {
             elements.endRoom.textContent = "Restart Room";
             elements.endRoom.disabled = false;
             setStatus("This chat room has been ended. Use Restart Room to continue this chat.");
+            return;
+        }
+        if (error.message === "This room uses a different encryption invite. Use the original invite link." && authenticatedUid) {
+            activeRoomId = buildChatRoomId(authenticatedUid, contact.id);
+            elements.endRoom.textContent = "End Room";
+            elements.endRoom.disabled = false;
+            setStatus("Could not connect with this invite. Use End Room to close the room for both participants, or open the original invite link.", true);
             return;
         }
         setStatus(`Could not connect to Firestore: ${error.message}`, true);
