@@ -35,6 +35,8 @@ const chatMediaObjectUrls = new Map();
 let mediaImageObserver = null;
 let activeRoomKeyContactId = null;
 let activeRoomId = null;
+let activeRoomEnded = false;
+const endedRoomIds = new Set();
 let messageSnapshotSequence = 0;
 let unsubscribeMessages = null;
 let messageNotificationUnsubscribers = new Map();
@@ -996,8 +998,23 @@ async function startRoomDiscovery(user) {
         try {
             void syncMessageNotificationListeners(snapshot.docs, user, firebase);
             const roomDataList = snapshot.docs.map(document => document.data());
-            if (snapshot.docs.some(document => document.id === activeRoomId && document.data()?.endedAt)) {
-                endActiveRoomLocally("This chat room has been ended.");
+            snapshot.docs.forEach(document => {
+                if (document.data()?.endedAt) endedRoomIds.add(document.id);
+                else endedRoomIds.delete(document.id);
+            });
+            const selectedRoomId = activeRoomId || (
+                activeContact && activeContact.id !== user.uid && isValidUserId(activeContact.id)
+                    ? buildChatRoomId(user.uid, activeContact.id)
+                    : null
+            );
+            const selectedRoom = selectedRoomId && snapshot.docs.find(document => document.id === selectedRoomId);
+            if (selectedRoom) {
+                const selectedRoomEnded = Boolean(selectedRoom.data()?.endedAt);
+                if (selectedRoomEnded) endedRoomIds.add(selectedRoomId);
+                else endedRoomIds.delete(selectedRoomId);
+                if (selectedRoomEnded && !activeRoomEnded) {
+                    endActiveRoomLocally("This chat room has been ended.");
+                }
             }
             const result = mergeDiscoveredRoomContacts(
                 roomDataList,
@@ -1284,6 +1301,8 @@ function closeContactChat() {
 }
 
 function endActiveRoomLocally(message) {
+    activeRoomEnded = true;
+    if (activeRoomId) endedRoomIds.add(activeRoomId);
     if (unsubscribeMessages) {
         unsubscribeMessages();
         unsubscribeMessages = null;
@@ -1477,8 +1496,10 @@ async function selectContact(contact, inviteOverride = null) {
     activeRoomKey = null;
     activeRoomKeyContactId = null;
     activeRoomId = null;
+    activeRoomEnded = false;
     releaseChatMediaUrls();
     elements.endRoom.disabled = true;
+    elements.endRoom.textContent = "End Room";
     messageSnapshotSequence++;
     activeContact = contact;
     activeInviteMaterial = inviteOverride && isValidInviteMaterial(inviteOverride.inviteId, inviteOverride.secret)
@@ -1505,6 +1526,7 @@ async function selectContact(contact, inviteOverride = null) {
         if (user.uid === contact.id) {
             throw new Error("You cannot start a chat with your own Firebase UID.");
         }
+        activeRoomEnded = endedRoomIds.has(buildChatRoomId(user.uid, contact.id));
 
         const inviteKey = activeInviteMaterial || getContactInviteKey(contact.id);
         if (!inviteKey) {
@@ -1521,6 +1543,8 @@ async function selectContact(contact, inviteOverride = null) {
             [contact.id]: contact.name
         }, inviteKey.inviteId);
         if (overlay.hidden || activeContact?.id !== contact.id) return;
+        activeRoomEnded = false;
+        endedRoomIds.delete(roomId);
         activeRoomKey = roomKey;
         activeRoomKeyContactId = contact.id;
         activeRoomId = roomId;
@@ -1537,7 +1561,7 @@ async function selectContact(contact, inviteOverride = null) {
             firebase.limit(50)
         );
         unsubscribeMessages = firebase.onSnapshot(messagesQuery, snapshot => {
-            if (!overlay.hidden && activeContact?.id === contact.id) {
+            if (!overlay.hidden && !activeRoomEnded && activeContact?.id === contact.id) {
                 const sequence = ++messageSnapshotSequence;
                 const currentKey = activeRoomKey;
                 const encryptedMessages = snapshot.docs.map(document => document.data());
@@ -1552,6 +1576,7 @@ async function selectContact(contact, inviteOverride = null) {
                     }
                 })).then(messages => {
                     if (overlay.hidden ||
+                        activeRoomEnded ||
                         activeContact?.id !== contact.id ||
                         activeRoomKey !== currentKey ||
                         messageSnapshotSequence !== sequence) {
@@ -1584,19 +1609,27 @@ async function selectContact(contact, inviteOverride = null) {
                     }
                     setStatus("Connected");
                 }).catch(error => {
-                    if (activeContact?.id === contact.id) {
+                    if (!activeRoomEnded && activeContact?.id === contact.id) {
                         setStatus(`Could not decrypt messages: ${error.message}`, true);
                     }
                 });
             }
         }, error => {
-            if (activeContact?.id === contact.id) {
+            if (!activeRoomEnded && activeContact?.id === contact.id) {
                 setStatus(`Could not load messages: ${error.message}`, true);
             }
         });
     } catch (error) {
         if (overlay.hidden || activeContact?.id !== contact.id) return;
         if (error.message === "This chat room has ended and cannot be reopened.") {
+            if (authenticatedUid) endedRoomIds.add(buildChatRoomId(authenticatedUid, contact.id));
+            activeRoomEnded = true;
+            elements.endRoom.textContent = "Restart Room";
+            elements.endRoom.disabled = false;
+            setStatus("This chat room has been ended. Use Restart Room to continue this chat.");
+            return;
+        }
+        if (activeRoomEnded) {
             elements.endRoom.textContent = "Restart Room";
             elements.endRoom.disabled = false;
             setStatus("This chat room has been ended. Use Restart Room to continue this chat.");
