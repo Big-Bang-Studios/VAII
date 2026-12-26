@@ -41,10 +41,12 @@ let cityNamesRequestId = 0;
 let cityNamesRefreshTimer = null;
 let navigationStepIndex = 0;
 let announcedNavigationStep = -1;
+let notifiedNavigationStep = -1;
 let closestNavigationStepDistance = Infinity;
 let screenWakeLock = null;
 let screenWakeLockRequestId = 0;
 let contactSharing = null;
+let mapNotificationHandler = () => {};
 
 export function configureMapsContactSharing(services) {
     if (!services ||
@@ -56,6 +58,18 @@ export function configureMapsContactSharing(services) {
         throw new Error("VAII Maps requires the VAII Contact location-sharing services.");
     }
     contactSharing = services;
+}
+
+export function configureMapsNotifications(notify) {
+    mapNotificationHandler = typeof notify === "function" ? notify : () => {};
+}
+
+export function getNavigationNotificationDistance(mode, speedMetersPerSecond) {
+    const fallbackSpeed = mode === "driving" ? 13.9 : 1.4;
+    const speed = Number.isFinite(speedMetersPerSecond) && speedMetersPerSecond > 0
+        ? speedMetersPerSecond
+        : fallbackSpeed;
+    return speed * 5;
 }
 
 export function isDeveloperModeEnabled(storage = localStorage) {
@@ -1322,6 +1336,15 @@ function updateNavigationPosition(position) {
     const isWalking = mapElements.mode.value === "walking";
     const announceWithin = isWalking ? 180 : 700;
     const reachedWithin = Math.max(isWalking ? 15 : 30, location.accuracy || 0);
+    if (isDeveloperModeEnabled() && notifiedNavigationStep !== navigationStepIndex &&
+        metersToManeuver <= getNavigationNotificationDistance(mapElements.mode.value, position.coords.speed)) {
+        mapNotificationHandler({
+            title: "VAII Maps next step",
+            body: `In about 5 seconds: ${step.instruction}`,
+            tag: `vaii-maps-step-${navigationStepIndex}`
+        });
+        notifiedNavigationStep = navigationStepIndex;
+    }
     if (metersToManeuver <= announceWithin && announcedNavigationStep !== navigationStepIndex) {
         const announcement = `In ${formatVoiceDistance(metersToManeuver)}, ${step.instruction}.`;
         setMapStatus(announcement);
@@ -1332,6 +1355,7 @@ function updateNavigationPosition(position) {
     if (metersToManeuver <= reachedWithin) {
         navigationStepIndex++;
         announcedNavigationStep = -1;
+        notifiedNavigationStep = -1;
         closestNavigationStepDistance = Infinity;
         return;
     }
@@ -1341,6 +1365,7 @@ function updateNavigationPosition(position) {
         } else if (metersToManeuver > closestNavigationStepDistance + Math.max(50, location.accuracy || 0)) {
             navigationStepIndex++;
             announcedNavigationStep = -1;
+            notifiedNavigationStep = -1;
             closestNavigationStepDistance = Infinity;
             const message = "You may have passed that turn. Continue carefully and follow road signs.";
             setMapStatus(message, true);
@@ -1365,6 +1390,7 @@ function startLiveNavigation() {
     if (navigationWatchId !== null) stopLiveNavigation();
     navigationStepIndex = 0;
     announcedNavigationStep = -1;
+    notifiedNavigationStep = -1;
     closestNavigationStepDistance = Infinity;
     const announce = currentRoute.steps.find(step =>
         step.location && !step.instruction.startsWith("Arrive at")

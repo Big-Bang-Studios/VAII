@@ -39,9 +39,16 @@ import {
     subscribeToContactLocations
 } from "./chat.js";
 import { configureVAiiSchool, getAssessmentState, handleSchoolAuthState, openVAiiSchool } from "./school.js";
-import { configureMapsContactSharing, geocodeLocation, openVAiiMaps } from "./maps.js";
+import { configureMapsContactSharing, configureMapsNotifications, geocodeLocation, openVAiiMaps } from "./maps.js";
 import { autocorrectNativeCommandQuery, getNativeCommandSuggestions, getNativeCommandSyntaxIssue, normalizeNativeCommand } from "./nativeCommands.js";
 import { resolveTranslationLanguage, translatePhrase } from "./translation.js";
+import {
+    getNotificationPreferences,
+    initializeOfflineSupport,
+    requestNotificationPermission,
+    saveNotificationPreferences,
+    showVaiiNotification
+} from "./notifications.js";
 
 const handleSpaceQuery = typeof handleAstronautQuery !== "undefined" ? handleAstronautQuery : function() {};
 configureMapsContactSharing({
@@ -51,6 +58,11 @@ configureMapsContactSharing({
     stopContactLocationShare,
     subscribeToContactLocations
 });
+configureMapsNotifications(notification => showVaiiNotification("maps", notification.title, notification.body, {
+    tag: notification.tag,
+    url: "/?vaii-notification=maps"
+}));
+void initializeOfflineSupport();
 
 // ==================== v10.5 SUITE ====================
 
@@ -2029,7 +2041,16 @@ window.openVAIIHackerNewsView = function(storyId, rawTitle, rawUrl, points, auth
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
-configureContactChat({ app, auth, onAuthStateChanged, signInAnonymously });
+configureContactChat({
+    app,
+    auth,
+    onAuthStateChanged,
+    signInAnonymously,
+    onNotification: notification => showVaiiNotification("chat", notification.title, notification.body, {
+        tag: notification.tag,
+        url: "/?vaii-notification=chat"
+    })
+});
 initializeContactChat();
 configureVAiiSchool({
     app,
@@ -2044,7 +2065,11 @@ configureVAiiSchool({
         } else {
             alert.style.display = "none";
         }
-    }
+    },
+    onNotification: notification => showVaiiNotification("school", notification.title, notification.body, {
+        tag: notification.tag,
+        url: "/?vaii-notification=school"
+    })
 });
 
 const GOOGLE_API_KEY = "AIzaSyAJ" + "KTkU0nd6" + "ZB_zjIcN" + "QCAQQsff" + "HEp4WH8";
@@ -2230,6 +2255,11 @@ const prefsApiKeyInput = document.getElementById('prefs-api-key-input');
 const prefsThemeSelect = document.getElementById('prefs-theme-select');
 const prefsAutocorrectToggle = document.getElementById('prefs-autocorrect-toggle');
 const prefsDeveloperModeToggle = document.getElementById('prefs-developer-mode-toggle');
+const prefsNotificationsEnabled = document.getElementById('prefs-notifications-enabled');
+const prefsNotificationsChat = document.getElementById('prefs-notifications-chat');
+const prefsNotificationsSchool = document.getElementById('prefs-notifications-school');
+const prefsNotificationsMaps = document.getElementById('prefs-notifications-maps');
+const prefsNotificationsStatus = document.getElementById('prefs-notifications-status');
 const apiKeyNote = document.getElementById('api-key-note');
 const prefsSaveBtn = document.getElementById('prefs-save-btn');
 const geminiModelSelect = document.getElementById('gemini-model-select');
@@ -6034,6 +6064,41 @@ function updateApiKeyNoteVisibility() {
     }
 }
 
+function loadNotificationControls() {
+    const preferences = getNotificationPreferences();
+    if (prefsNotificationsEnabled) prefsNotificationsEnabled.checked = preferences.enabled;
+    if (prefsNotificationsChat) prefsNotificationsChat.checked = preferences.chat;
+    if (prefsNotificationsSchool) prefsNotificationsSchool.checked = preferences.school;
+    if (prefsNotificationsMaps) prefsNotificationsMaps.checked = preferences.maps;
+    if (prefsNotificationsStatus) {
+        prefsNotificationsStatus.textContent = "Notifications are shown while VAII is open. Background push requires server-side setup.";
+    }
+}
+
+async function saveNotificationControls() {
+    const preferences = {
+        enabled: prefsNotificationsEnabled?.checked === true,
+        chat: prefsNotificationsChat?.checked === true,
+        school: prefsNotificationsSchool?.checked === true,
+        maps: prefsNotificationsMaps?.checked === true
+    };
+    if (preferences.enabled) {
+        const permission = await requestNotificationPermission();
+        if (permission !== "granted") {
+            preferences.enabled = false;
+            if (prefsNotificationsEnabled) prefsNotificationsEnabled.checked = false;
+            if (prefsNotificationsStatus) {
+                prefsNotificationsStatus.textContent = permission === "denied"
+                    ? "Notifications are blocked in browser settings."
+                    : "This browser does not support notifications.";
+            }
+        } else if (prefsNotificationsStatus) {
+            prefsNotificationsStatus.textContent = "Browser notifications are enabled.";
+        }
+    }
+    saveNotificationPreferences(preferences);
+}
+
 prefsToggleBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
     const isVisible = prefsDrawer.style.display === "block";
@@ -6046,6 +6111,7 @@ prefsToggleBtn?.addEventListener('click', (e) => {
         if (prefsThemeSelect) prefsThemeSelect.value = localStorage.getItem("vaii_theme") === "light" ? "light" : "dark";
         if (prefsAutocorrectToggle) prefsAutocorrectToggle.checked = localStorage.getItem("vaii_autocorrect") === "true";
         if (prefsDeveloperModeToggle) prefsDeveloperModeToggle.checked = localStorage.getItem("vaii_developer_mode") === "true";
+        loadNotificationControls();
         updateApiKeyNoteVisibility();
     }
 });
@@ -6089,13 +6155,14 @@ prefsCloseBtn?.addEventListener('click', () => {
     if (prefsDrawer) prefsDrawer.style.display = "none";
 });
 
-prefsSaveBtn?.addEventListener('click', () => {
+prefsSaveBtn?.addEventListener('click', async () => {
     if (prefsInstructionsInput) localStorage.setItem('vaii_gemini_instructions', prefsInstructionsInput.value.trim());
     if (prefsApiKeyInput) localStorage.setItem('vaii_custom_api_key', prefsApiKeyInput.value.trim());
     const selectedTheme = prefsThemeSelect?.value === "light" ? "light" : "dark";
     localStorage.setItem("vaii_theme", selectedTheme);
     localStorage.setItem("vaii_autocorrect", String(prefsAutocorrectToggle?.checked === true));
     localStorage.setItem("vaii_developer_mode", String(prefsDeveloperModeToggle?.checked === true));
+    await saveNotificationControls();
     applyVaiiTheme(selectedTheme);
     if (prefsDrawer) prefsDrawer.style.display = "none";
     void refreshGeminiModelOptions();
@@ -7973,6 +8040,15 @@ onAuthStateChanged(auth, (user) => {
         initializeFreshChatSession();
         clearActiveImage();
         renderHistoryListItems();
+        const notificationSource = new URLSearchParams(window.location.search).get("vaii-notification");
+        if (notificationSource === "chat") openContactChat();
+        if (notificationSource === "school") openVAiiSchool();
+        if (notificationSource === "maps") openVAiiMaps();
+        if (["chat", "school", "maps"].includes(notificationSource)) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete("vaii-notification");
+            window.history.replaceState({}, "", url);
+        }
         if (prefsInstructionsInput) prefsInstructionsInput.value = localStorage.getItem('vaii_gemini_instructions') || '';
         if (prefsApiKeyInput) prefsApiKeyInput.value = localStorage.getItem('vaii_custom_api_key') || '';
         updateDatalist([], [], [], []);
@@ -7986,6 +8062,12 @@ onAuthStateChanged(auth, (user) => {
 
 document.getElementById("school-launch-btn")?.addEventListener("click", openVAiiSchool);
 document.getElementById("maps-launch-btn")?.addEventListener("click", openVAiiMaps);
+navigator.serviceWorker?.addEventListener("message", event => {
+    if (event.data?.type !== "vaii-notification-click" || !auth.currentUser) return;
+    if (event.data.source === "chat") openContactChat();
+    if (event.data.source === "school") openVAiiSchool();
+    if (event.data.source === "maps") openVAiiMaps();
+});
 const omniModelOverlay = document.getElementById("omnimodel-overlay");
 const omniModelFrame = document.getElementById("omnimodel-frame");
 function openOmniModel() {

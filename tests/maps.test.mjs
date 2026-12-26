@@ -11,6 +11,7 @@ const {
     getCityBoundary,
     getFavoritePlaces,
     getMapsPreferences,
+    getNavigationNotificationDistance,
     getPreciseLocation,
     isDeveloperModeEnabled,
     parseDirectionsResponse,
@@ -34,6 +35,13 @@ test("experimental navigation requires developer mode", () => {
     assert.equal(isDeveloperModeEnabled(storage), true);
     storage.value = "false";
     assert.equal(isDeveloperModeEnabled(storage), false);
+});
+
+test("map turn notifications use five seconds of travel at current or fallback speed", () => {
+    assert.equal(getNavigationNotificationDistance("walking", 2), 10);
+    assert.equal(getNavigationNotificationDistance("driving", 10), 50);
+    assert.equal(getNavigationNotificationDistance("walking", 0), 7);
+    assert.equal(getNavigationNotificationDistance("driving", null), 69.5);
 });
 
 test("screen wake lock support is detected without assuming browser support", () => {

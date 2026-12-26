@@ -940,6 +940,26 @@
                                 💡 VAII is providing you an API key automatically, but you can set your own API key if you want to.
                             </div>
 
+                            <div style="border: 1px solid #3d3d3d; border-radius: 6px; padding: 9px; display: flex; flex-direction: column; gap: 7px;">
+                                <strong style="font-size: 0.78rem; color: #ddd;">Notifications</strong>
+                                <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
+                                    <input type="checkbox" id="prefs-notifications-enabled" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
+                                    <span>Enable browser notifications</span>
+                                </label>
+                                <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
+                                    <input type="checkbox" id="prefs-notifications-chat" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
+                                    <span>Contact Chat</span>
+                                </label>
+                                <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
+                                    <input type="checkbox" id="prefs-notifications-school" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
+                                    <span>VAII School assessments</span>
+                                </label>
+                                <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
+                                    <input type="checkbox" id="prefs-notifications-maps" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
+                                    <span>VAII Maps turns during live navigation (Developer mode required)</span>
+                                </label>
+                                <span id="prefs-notifications-status" role="status" aria-live="polite" style="font-size: 0.7rem; color: #aaa;"></span>
+                            </div>
                             <button id="prefs-save-btn" style="background: #007bff; color: white; border: none; padding: 6px 12px; border-radius: 4px; font-size: 0.8rem; cursor: pointer; font-weight: bold; width: 100%; margin-top: 4px; transition: background 0.2s ease;">Save Preferences</button>
                             <div style="border: 1px solid #3d3d3d; border-radius: 6px; padding: 9px; display: flex; flex-direction: column; gap: 7px;">
                                 <strong style="font-size: 0.78rem; color: #ddd;">Developer Settings</strong>

@@ -36,6 +36,8 @@ let activeRoomKeyContactId = null;
 let activeRoomId = null;
 let messageSnapshotSequence = 0;
 let unsubscribeMessages = null;
+let messageNotificationUnsubscribers = new Map();
+let onChatNotification = () => {};
 let returnFocusToTerminal = false;
 let previousFocus = null;
 
@@ -612,7 +614,7 @@ function adoptDiscoveredInviteKeys(roomDataList, currentUid) {
     return adopted;
 }
 
-export function configureContactChat({ app, auth, onAuthStateChanged, signInAnonymously: anonymousSignIn }) {
+export function configureContactChat({ app, auth, onAuthStateChanged, signInAnonymously: anonymousSignIn, onNotification = () => {} }) {
     if (!app || !auth || auth.app !== app || !onAuthStateChanged || !anonymousSignIn) {
         throw new Error("Contact chat requires the VAII Firebase app and its Auth methods.");
     }
@@ -620,11 +622,13 @@ export function configureContactChat({ app, auth, onAuthStateChanged, signInAnon
     firebaseAuth = auth;
     observeAuthState = onAuthStateChanged;
     signInAnonymously = anonymousSignIn;
+    onChatNotification = onNotification;
     authStatePromise = null;
     anonymousSignInPromise = null;
     firebaseModulesPromise = null;
     unsubscribeRoomDiscovery?.();
     unsubscribeRoomDiscovery = null;
+    clearMessageNotificationListeners();
     discoveredRoomsUid = null;
     observedAuthUid = undefined;
 }
@@ -639,6 +643,7 @@ export function handleContactChatAuthState(user) {
         });
         unsubscribeRoomDiscovery?.();
         unsubscribeRoomDiscovery = null;
+        clearMessageNotificationListeners();
         discoveredRoomsUid = null;
         if (unsubscribeMessages) {
             unsubscribeMessages();
@@ -987,6 +992,7 @@ async function startRoomDiscovery(user) {
         if (firebaseAuth?.currentUser?.uid !== user.uid || discoveredRoomsUid !== user.uid) return;
 
         try {
+            void syncMessageNotificationListeners(snapshot.docs, user, firebase);
             const roomDataList = snapshot.docs.map(document => document.data());
             if (snapshot.docs.some(document => document.id === activeRoomId && document.data()?.endedAt)) {
                 endActiveRoomLocally("This chat room has been ended.");
@@ -1020,6 +1026,57 @@ async function startRoomDiscovery(user) {
     }, error => {
         console.error("Chat room discovery listener failed:", error);
         setStatus(`Could not discover chats: ${error.message}`, true);
+    });
+}
+
+function clearMessageNotificationListeners() {
+    messageNotificationUnsubscribers.forEach(unsubscribe => unsubscribe());
+    messageNotificationUnsubscribers.clear();
+}
+
+async function syncMessageNotificationListeners(roomDocuments, user, firebase) {
+    const eligibleRooms = roomDocuments.filter(document => {
+        const room = document.data();
+        return Array.isArray(room?.participants) && room.participants.includes(user.uid) && !room.endedAt;
+    });
+    const activeRoomIds = new Set(eligibleRooms.map(document => document.id));
+    messageNotificationUnsubscribers.forEach((unsubscribe, roomId) => {
+        if (!activeRoomIds.has(roomId)) {
+            unsubscribe();
+            messageNotificationUnsubscribers.delete(roomId);
+        }
+    });
+
+    eligibleRooms.forEach(document => {
+        if (messageNotificationUnsubscribers.has(document.id)) return;
+        const room = document.data();
+        const contactId = room.participants.find(participantId => participantId !== user.uid);
+        if (!contactId) return;
+        const latestMessageQuery = firebase.query(
+            firebase.collection(firebase.db, "vaii_rooms", document.id, "messages"),
+            firebase.orderBy("createdAt", "desc"),
+            firebase.limit(1)
+        );
+        let isInitialSnapshot = true;
+        const unsubscribe = firebase.onSnapshot(latestMessageQuery, snapshot => {
+            if (isInitialSnapshot) {
+                isInitialSnapshot = false;
+                return;
+            }
+            snapshot.docChanges().forEach(change => {
+                if (change.type !== "added") return;
+                const message = change.doc.data();
+                if (message.senderId === user.uid) return;
+                const contact = readContacts().find(savedContact => savedContact.id === contactId);
+                const senderName = message.senderName || room.names?.[contactId] || contact?.name || "your contact";
+                onChatNotification({
+                    title: "New Contact Chat message",
+                    body: `New encrypted message from ${senderName}.`,
+                    tag: `vaii-chat-${document.id}-${change.doc.id}`
+                });
+            });
+        }, error => console.error("Contact Chat notification listener failed:", error));
+        messageNotificationUnsubscribers.set(document.id, unsubscribe);
     });
 }
 

@@ -26,6 +26,9 @@ let processedInvite = null;
 let processedLeaveLink = null;
 let activeAssessment = null;
 let assessmentStorageListenerRegistered = false;
+let unsubscribeTeacherNotifications = null;
+let assessmentNotificationUnsubscribers = new Map();
+let onSchoolNotification = () => {};
 
 function readSharedAssessments() {
     if (typeof localStorage === "undefined") return {};
@@ -93,6 +96,62 @@ function listenForAssessmentChanges() {
         }
     });
     assessmentStorageListenerRegistered = true;
+}
+
+function clearAssessmentNotificationListeners() {
+    unsubscribeTeacherNotifications?.();
+    unsubscribeTeacherNotifications = null;
+    assessmentNotificationUnsubscribers.forEach(unsubscribe => unsubscribe());
+    assessmentNotificationUnsubscribers.clear();
+}
+
+async function startAssessmentNotificationListeners(user) {
+    clearAssessmentNotificationListeners();
+    const firestore = await getFirestore();
+    const linkedTeachersQuery = firestore.query(
+        firestore.collection(firestore.db, "vaii_schools"),
+        firestore.where("students", "array-contains", user.uid)
+    );
+    unsubscribeTeacherNotifications = firestore.onSnapshot(linkedTeachersQuery, snapshot => {
+        if (firebaseAuth?.currentUser?.uid !== user.uid) return;
+        const teachers = snapshot.docs.filter(teacher => teacher.id !== user.uid);
+        const activeTeacherIds = new Set(teachers.map(teacher => teacher.id));
+        assessmentNotificationUnsubscribers.forEach((unsubscribe, teacherId) => {
+            if (!activeTeacherIds.has(teacherId)) {
+                unsubscribe();
+                assessmentNotificationUnsubscribers.delete(teacherId);
+            }
+        });
+        teachers.forEach(teacher => {
+            if (assessmentNotificationUnsubscribers.has(teacher.id)) return;
+            const teacherName = teacher.data().teacherName || teacher.id;
+            let isInitialSnapshot = true;
+            const assessments = firestore.collection(firestore.db, "vaii_schools", teacher.id, "assessments");
+            const unsubscribe = firestore.onSnapshot(assessments, assessmentSnapshot => {
+                if (firebaseAuth?.currentUser?.uid !== user.uid) return;
+                if (isInitialSnapshot) {
+                    isInitialSnapshot = false;
+                    return;
+                }
+                assessmentSnapshot.docChanges().forEach(change => {
+                    if (change.type !== "added") return;
+                    const assessment = change.doc.data();
+                    const submissionRef = firestore.doc(
+                        firestore.db, "vaii_schools", teacher.id, "assessments", change.doc.id, "submissions", user.uid
+                    );
+                    firestore.getDoc(submissionRef).then(submission => {
+                        if (submission.exists() || firebaseAuth?.currentUser?.uid !== user.uid) return;
+                        onSchoolNotification({
+                            title: "New VAII School assessment",
+                            body: `${assessment.title || "An assessment"} from ${teacherName} is ready.`,
+                            tag: `vaii-school-${teacher.id}-${change.doc.id}`
+                        });
+                    }).catch(error => console.warn("Could not check assessment notification status:", error));
+                });
+            }, error => console.error("VAII School assessment notification listener failed:", error));
+            assessmentNotificationUnsubscribers.set(teacher.id, unsubscribe);
+        });
+    }, error => console.error("VAII School teacher notification listener failed:", error));
 }
 
 function escapeHtml(value) {
@@ -224,6 +283,7 @@ async function getFirestore() {
                 collection: module.collection,
                 query: module.query,
                 where: module.where,
+                onSnapshot: module.onSnapshot,
                 addDoc: module.addDoc,
                 getDocs: module.getDocs,
                 serverTimestamp: module.serverTimestamp
@@ -787,11 +847,12 @@ async function refreshPendingAssessments() {
     return pendingCount;
 }
 
-export function configureVAiiSchool({ app, auth, onPendingAssessments = () => {} }) {
+export function configureVAiiSchool({ app, auth, onPendingAssessments = () => {}, onNotification = () => {} }) {
     if (!app || !auth || auth.app !== app) throw new Error("VAII School requires the VAII Firebase app and Auth instance.");
     firebaseApp = app;
     firebaseAuth = auth;
     pendingAssessmentHandler = onPendingAssessments;
+    onSchoolNotification = onNotification;
     firestorePromise = null;
     listenForAssessmentChanges();
 }
@@ -799,6 +860,7 @@ export function configureVAiiSchool({ app, auth, onPendingAssessments = () => {}
 export async function handleSchoolAuthState(user) {
     const userId = user?.uid || null;
     if (userId !== activeUserId) {
+        clearAssessmentNotificationListeners();
         if (activeUserId) {
             const previousAssessment = readSharedAssessments()[activeUserId];
             if (previousAssessment) clearSharedActiveAssessment(activeUserId, previousAssessment);
@@ -812,6 +874,9 @@ export async function handleSchoolAuthState(user) {
     if (!user) return;
     await joinFromInvite(user);
     await leaveFromLink(user);
+    void startAssessmentNotificationListeners(user).catch(error => {
+        console.error("VAII School notification listeners could not start:", error);
+    });
     await refreshPendingAssessments();
 }
 
