@@ -29,6 +29,7 @@ let elements = null;
 let activeContact = null;
 let selectedImageFile = null;
 let activeRoomKey = null;
+let activeInviteMaterial = null;
 const activeLocationShares = new Map();
 const chatMediaObjectUrls = new Map();
 let mediaImageObserver = null;
@@ -128,7 +129,6 @@ export function mergeDiscoveredRoomContacts(roomDataList, currentUid, contacts =
     const discovered = [];
 
     roomDataList.forEach(roomData => {
-        if (roomData?.endedAt) return;
         const peerUid = getOtherRoomParticipant(roomData?.participants, currentUid);
         if (!peerUid) return;
 
@@ -568,13 +568,16 @@ function readStoredSecretMap(storageKey) {
     return Object.assign(Object.create(null), parsed);
 }
 
-function persistIncomingInvite(contactUid, inviteId, secret) {
+function persistIncomingInvite(contactUid, inviteId, secret, replaceExisting = false) {
     if (!isValidInviteMaterial(inviteId, secret)) {
         throw new Error("This invite does not contain a valid chat encryption key.");
     }
     const keys = readStoredSecretMap(CHAT_KEYS_KEY);
     const existing = keys[contactUid];
-    if (existing && existing.inviteId !== inviteId) return false;
+    if (existing && existing.inviteId !== inviteId && !replaceExisting) {
+        storePendingInvite(inviteId, secret);
+        return false;
+    }
     keys[contactUid] = { inviteId, secret };
     localStorage.setItem(CHAT_KEYS_KEY, JSON.stringify(keys));
     return true;
@@ -591,18 +594,16 @@ function storePendingInvite(inviteId, secret) {
     localStorage.setItem(PENDING_INVITES_KEY, JSON.stringify(invites));
 }
 
-function adoptDiscoveredInviteKeys(roomDataList, currentUid) {
+export function adoptDiscoveredInviteKeys(roomDataList, currentUid) {
     const invites = readStoredSecretMap(PENDING_INVITES_KEY);
     const keys = readStoredSecretMap(CHAT_KEYS_KEY);
     const adopted = [];
     let consumedInvite = false;
     roomDataList.forEach(roomData => {
-        if (roomData?.endedAt) return;
         const peerUid = getOtherRoomParticipant(roomData?.participants, currentUid);
         const secret = invites[roomData?.keyId];
         if (!peerUid || !secret || !isValidInviteMaterial(roomData.keyId, secret)) return;
-        if (keys[peerUid] && keys[peerUid].inviteId !== roomData.keyId) return;
-        if (!keys[peerUid]) {
+        if (keys[peerUid]?.inviteId !== roomData.keyId) {
             keys[peerUid] = { inviteId: roomData.keyId, secret };
             adopted.push(peerUid);
         }
@@ -720,6 +721,7 @@ async function getFirebaseModules() {
                 where: firestoreModule.where,
                 addDoc: firestoreModule.addDoc,
                 updateDoc: firestoreModule.updateDoc,
+                deleteField: firestoreModule.deleteField,
                 onSnapshot: firestoreModule.onSnapshot,
                 query: firestoreModule.query,
                 orderBy: firestoreModule.orderBy,
@@ -1297,12 +1299,18 @@ function endActiveRoomLocally(message) {
     elements.imageInput.disabled = true;
     elements.imageButton.disabled = true;
     elements.send.disabled = true;
-    elements.endRoom.disabled = true;
-    setStatus(message);
+    elements.endRoom.disabled = false;
+    elements.endRoom.textContent = "Restart Room";
+    setStatus(`${message} Use Restart Room to continue this chat.`);
 }
 
 async function endActiveChatRoom() {
-    if (!activeRoomId || !activeContact || elements.endRoom.disabled) return;
+    if (!activeContact || elements.endRoom.disabled) return;
+    if (elements.endRoom.textContent === "Restart Room") {
+        await restartActiveChatRoom();
+        return;
+    }
+    if (!activeRoomId) return;
     const roomId = activeRoomId;
     const contact = activeContact;
     if (!window.confirm("End this chat room for both participants? This cannot be undone. Existing encrypted messages will remain stored.")) {
@@ -1345,11 +1353,11 @@ export async function ensureChatRoom(firebase, myUid, targetUid, displayNames = 
         if (!hasExpectedRoomParticipants(roomData.participants, myUid, targetUid)) {
             throw new Error("This room already exists with a different participant list; access was not granted.");
         }
-        if (roomData.keyId !== inviteId) {
-            throw new Error("This room uses a different encryption invite. Use the original invite link.");
-        }
         if (roomData.endedAt) {
             throw new Error("This chat room has ended and cannot be reopened.");
+        }
+        if (roomData.keyId !== inviteId) {
+            throw new Error("This room uses a different encryption invite. Use the original invite link.");
         }
         return true;
     };
@@ -1385,6 +1393,32 @@ export async function ensureChatRoom(firebase, myUid, targetUid, displayNames = 
     }
 }
 
+async function restartActiveChatRoom() {
+    if (!activeContact || elements.endRoom.disabled) return;
+    const contact = activeContact;
+    elements.endRoom.disabled = true;
+    setStatus("Restarting chat room…");
+    try {
+        const user = await getAuthenticatedUser();
+        const firebase = await getFirebaseModules();
+        const inviteMaterial = activeInviteMaterial || getContactInviteKey(contact.id);
+        if (!inviteMaterial) {
+            throw new Error("No shared encryption key is available. Open a secure invite link to restart this chat.");
+        }
+        await restartChatRoom(firebase, user.uid, contact.id, inviteMaterial.inviteId);
+        persistIncomingInvite(contact.id, inviteMaterial.inviteId, inviteMaterial.secret, true);
+        if (activeContact?.id === contact.id) {
+            await selectContact(contact, inviteMaterial);
+        }
+    } catch (error) {
+        if (activeContact?.id === contact.id) {
+            elements.endRoom.disabled = false;
+            elements.endRoom.textContent = "Restart Room";
+            setStatus(`Could not restart chat room: ${error.message}`, true);
+        }
+    }
+}
+
 export async function endChatRoom(firebase, myUid, targetUid) {
     const roomId = buildChatRoomId(myUid, targetUid);
     const roomRef = firebase.doc(firebase.db, "vaii_rooms", roomId);
@@ -1403,13 +1437,38 @@ export async function endChatRoom(firebase, myUid, targetUid) {
     });
 }
 
+export async function restartChatRoom(firebase, myUid, targetUid, inviteId) {
+    const roomId = buildChatRoomId(myUid, targetUid);
+    const roomRef = firebase.doc(firebase.db, "vaii_rooms", roomId);
+    const roomSnapshot = await firebase.getDoc(roomRef);
+    if (!roomSnapshot.exists()) {
+        throw new Error("This chat room no longer exists.");
+    }
+    const roomData = roomSnapshot.data();
+    if (!hasExpectedRoomParticipants(roomData.participants, myUid, targetUid)) {
+        throw new Error("This room has a different participant list; it cannot be restarted.");
+    }
+    if (!roomData.endedAt) {
+        throw new Error("This chat room is already active.");
+    }
+    if (inviteId !== undefined && !isValidInviteId(inviteId)) {
+        throw new Error("A valid invite ID is required to restart an encrypted chat room.");
+    }
+    const restartUpdate = {
+        endedAt: firebase.deleteField(),
+        endedBy: firebase.deleteField()
+    };
+    if (inviteId && roomData.keyId !== inviteId) restartUpdate.keyId = inviteId;
+    await firebase.updateDoc(roomRef, restartUpdate);
+}
+
 function getValidDisplayName(name) {
     return typeof name === "string" && name.trim()
         ? name.trim().slice(0, 30)
         : "";
 }
 
-async function selectContact(contact) {
+async function selectContact(contact, inviteOverride = null) {
     if (unsubscribeMessages) {
         unsubscribeMessages();
         unsubscribeMessages = null;
@@ -1422,6 +1481,9 @@ async function selectContact(contact) {
     elements.endRoom.disabled = true;
     messageSnapshotSequence++;
     activeContact = contact;
+    activeInviteMaterial = inviteOverride && isValidInviteMaterial(inviteOverride.inviteId, inviteOverride.secret)
+        ? inviteOverride
+        : null;
     clearSelectedImage();
     elements.contactName.textContent = getContactDisplayName(contact);
     elements.contactId.textContent = contact.id;
@@ -1442,7 +1504,7 @@ async function selectContact(contact) {
             throw new Error("You cannot start a chat with your own Firebase UID.");
         }
 
-        const inviteKey = getContactInviteKey(contact.id);
+        const inviteKey = activeInviteMaterial || getContactInviteKey(contact.id);
         if (!inviteKey) {
             throw new Error("No shared encryption key is available. Ask this contact to send you a secure invite link.");
         }
@@ -1460,6 +1522,7 @@ async function selectContact(contact) {
         activeRoomKey = roomKey;
         activeRoomKeyContactId = contact.id;
         activeRoomId = roomId;
+        elements.endRoom.textContent = "End Room";
         elements.encryptionNotice.hidden = false;
         elements.composer.disabled = false;
         elements.imageInput.disabled = false;
@@ -1530,6 +1593,12 @@ async function selectContact(contact) {
             }
         });
     } catch (error) {
+        if (error.message === "This chat room has ended and cannot be reopened.") {
+            elements.endRoom.textContent = "Restart Room";
+            elements.endRoom.disabled = false;
+            setStatus("This chat room has been ended. Use Restart Room to continue this chat.");
+            return;
+        }
         setStatus(`Could not connect to Firestore: ${error.message}`, true);
     }
 }
@@ -1993,7 +2062,7 @@ export function openContactChat(contactId = "", contactName = "", inviteMaterial
         }
 
         if (contact) {
-            selectContact(contact);
+            selectContact(contact, inviteMaterial);
             elements.composer.focus();
             return;
         }

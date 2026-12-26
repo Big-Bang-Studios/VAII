@@ -9,6 +9,7 @@ const chatModule = await import(`data:text/javascript;base64,${Buffer.from(chatS
 const {
     buildChatRoomId,
     configureContactChat,
+    adoptDiscoveredInviteKeys,
     createChatMessage,
     decryptChatMessage,
     decryptChatImageBytes,
@@ -16,6 +17,7 @@ const {
     encryptChatMessage,
     encryptChatImage,
     endChatRoom,
+    restartChatRoom,
     ensureChatRoom,
     getOtherRoomParticipant,
     getAuthenticatedUser,
@@ -161,14 +163,45 @@ test("room discovery upgrades a UID fallback to the room's saved display name", 
     assert.deepEqual(result.discovered, [{ id: "uid-b", name: "Logan" }]);
 });
 
-test("room discovery ignores ended rooms", () => {
+test("room discovery retains contacts from ended rooms", () => {
     const result = mergeDiscoveredRoomContacts([{
         participants: ["uid-a", "uid-b"],
         participantNames: { "uid-b": "Logan" },
         endedAt: "ended"
     }], "uid-a");
 
-    assert.deepEqual(result, { contacts: [], discovered: [] });
+    assert.deepEqual(result, {
+        contacts: [{ id: "uid-b", name: "Logan" }],
+        discovered: [{ id: "uid-b", name: "Logan" }]
+    });
+});
+
+test("discovery adopts a pending invite key from an ended room", () => {
+    const originalStorage = globalThis.localStorage;
+    const storage = new Map([
+        ["vaii_chat_e2ee_invites_v1", JSON.stringify({ [inviteId]: inviteSecret })],
+        ["vaii_chat_e2ee_keys_v1", JSON.stringify({ "uid-b": { inviteId: alternateInviteId, secret: inviteSecret } })]
+    ]);
+    globalThis.localStorage = {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, value)
+    };
+
+    try {
+        assert.deepEqual(adoptDiscoveredInviteKeys([{
+            participants: ["uid-a", "uid-b"],
+            keyId: inviteId,
+            endedAt: "ended"
+        }], "uid-a"), ["uid-b"]);
+        assert.deepEqual(JSON.parse(storage.get("vaii_chat_e2ee_keys_v1"))["uid-b"], {
+            inviteId,
+            secret: inviteSecret
+        });
+        assert.deepEqual(JSON.parse(storage.get("vaii_chat_e2ee_invites_v1")), {});
+    } finally {
+        if (originalStorage === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = originalStorage;
+    }
 });
 
 test("chat reuses an already authenticated Firebase user", async () => {
@@ -270,6 +303,8 @@ test("an existing deterministic room is accepted only for the exact participants
     );
     roomData = { participants: ["uid-a", "uid-c"] };
     await assert.rejects(ensureChatRoom(firebase, "uid-b", "uid-a", {}, inviteId), /different participant list/);
+    roomData = { participants: ["uid-a", "uid-b"], keyId: alternateInviteId, endedAt: "ended" };
+    await assert.rejects(ensureChatRoom(firebase, "uid-b", "uid-a", {}, inviteId), /has ended/);
 });
 
 test("an ended room cannot be reopened", async () => {
@@ -324,6 +359,76 @@ test("ending a room marks it ended for both participants", async () => {
     assert.deepEqual(calls, [{
         reference: ["vaii_rooms", "uid-a_uid-b"],
         data: { endedAt: "server-timestamp", endedBy: "uid-b" }
+    }]);
+});
+
+test("restarting a room removes only the ended markers", async () => {
+    const calls = [];
+    const deletedField = { deleteField: true };
+    const firebase = {
+        db: {},
+        doc(_db, ...segments) {
+            return segments;
+        },
+        async getDoc() {
+            return {
+                exists: () => true,
+                data: () => ({
+                    participants: ["uid-a", "uid-b"],
+                    endedAt: "ended",
+                    endedBy: "uid-b"
+                })
+            };
+        },
+        async updateDoc(reference, data) {
+            calls.push({ reference, data });
+        },
+        deleteField() {
+            return deletedField;
+        }
+    };
+
+    await restartChatRoom(firebase, "uid-a", "uid-b");
+    assert.deepEqual(calls, [{
+        reference: ["vaii_rooms", "uid-a_uid-b"],
+        data: { endedAt: deletedField, endedBy: deletedField }
+    }]);
+});
+
+test("restarting an ended room can adopt a newly shared invite ID", async () => {
+    const calls = [];
+    const firebase = {
+        db: {},
+        doc(_db, ...segments) {
+            return segments;
+        },
+        async getDoc() {
+            return {
+                exists: () => true,
+                data: () => ({
+                    participants: ["uid-a", "uid-b"],
+                    keyId: inviteId,
+                    endedAt: "ended",
+                    endedBy: "uid-b"
+                })
+            };
+        },
+        async updateDoc(reference, data) {
+            calls.push({ reference, data });
+        },
+        deleteField() {
+            return { deleteField: true };
+        }
+    };
+
+    await restartChatRoom(firebase, "uid-a", "uid-b", alternateInviteId);
+    assert.deepEqual(calls, [{
+        reference: ["vaii_rooms", "uid-a_uid-b"],
+        data: {
+            endedAt: { deleteField: true },
+            endedBy: { deleteField: true },
+            keyId: alternateInviteId
+        }
     }]);
 });
 
