@@ -7990,6 +7990,10 @@ const omniModelOverlay = document.getElementById("omnimodel-overlay");
 const omniModelFrame = document.getElementById("omnimodel-frame");
 function openOmniModel() {
     if (!omniModelOverlay || !omniModelFrame) return;
+    if (getAssessmentState().active) {
+        alert("VAII Build is unavailable while a VAII School assessment is active.");
+        return;
+    }
     omniModelOverlay.classList.add("open");
     if (!omniModelFrame.getAttribute("src")) omniModelFrame.src = "/omnimodel/";
     document.getElementById("omnimodel-close-btn")?.focus();

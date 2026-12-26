@@ -2667,8 +2667,22 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
       return merged;
     }
 
+    function hasActiveSchoolAssessment() {
+      if (!firebaseUser?.uid) return false;
+      try {
+        const assessments = JSON.parse(localStorage.getItem("vaii_school_active_assessments_v1") || "{}");
+        return Boolean(assessments[firebaseUser.uid]);
+      } catch {
+        return true;
+      }
+    }
+
     async function sendMessage() {
       if (isGenerating) return;
+      if (hasActiveSchoolAssessment()) {
+        appendChat("system-agent", "⚠️ VAII Build AI is unavailable while a VAII School assessment is active.");
+        return;
+      }
 
       const promptInput = document.getElementById("prompt-input");
       const prompt = promptInput.value.trim();

@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import userSyncHandler from "../api/user_sync.js";
 import cronHandler from "../omnimodel/cron.js";
+
+const buildPage = await readFile(new URL("../omnimodel/index.html", import.meta.url), "utf8");
+
+test("VAII Build blocks prompts while the signed-in user has an active School assessment", () => {
+    assert.match(buildPage, /function hasActiveSchoolAssessment\(\)/);
+    assert.match(buildPage, /assessments\[firebaseUser\.uid\]/);
+    assert.match(buildPage, /if \(hasActiveSchoolAssessment\(\)\)/);
+});
 
 function createResponse() {
     return {
