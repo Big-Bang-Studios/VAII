@@ -638,7 +638,7 @@ function createOverlay() {
     overlay.hidden = true;
     overlay.innerHTML = `
         <style>
-            #vaii-maps-overlay { position:fixed; inset:0; z-index:30000; display:flex; flex-direction:column; gap:10px; padding:14px; overflow-y:auto; background:#101820; color:#f3f6f8; font:14px system-ui,sans-serif; }
+            #vaii-maps-overlay { position:fixed; inset:0; z-index:30000; display:flex; flex-direction:column; gap:10px; padding:14px; overflow-x:hidden; overflow-y:auto; background:#101820; color:#f3f6f8; font:14px system-ui,sans-serif; }
             #vaii-maps-overlay[hidden] { display:none; }
             #vaii-maps-overlay * { box-sizing:border-box; }
             #vaii-maps-overlay button,#vaii-maps-overlay input,#vaii-maps-overlay select { font:inherit; }
