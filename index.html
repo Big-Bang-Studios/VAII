@@ -149,6 +149,61 @@
             white-space: nowrap;
         }
 
+        .lang-section-toggle {
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #252525;
+            color: #ddd;
+            border: 1px solid #3d3d3d;
+            border-radius: 6px;
+            padding: 8px 10px;
+            font-size: 0.78rem;
+            font-weight: bold;
+            cursor: pointer;
+            text-align: left;
+        }
+
+        .lang-section-body {
+            display: none;
+            flex-direction: column;
+            gap: 7px;
+            padding: 8px;
+            border: 1px solid #3d3d3d;
+            border-top: none;
+            border-radius: 0 0 6px 6px;
+            background: #1a1a1a;
+        }
+
+        .lang-section-body.open {
+            display: flex;
+        }
+
+        .lang-btn-group {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+        }
+
+        .lang-option-btn {
+            padding: 8px;
+            border-radius: 6px;
+            border: 1px solid #444;
+            background: #252525;
+            color: #ccc;
+            font-size: 0.78rem;
+            font-weight: bold;
+            cursor: pointer;
+            transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+        }
+
+        .lang-option-btn.active {
+            border-color: #28a745;
+            background: #14321d;
+            color: #7ee787;
+        }
+
         .omnimodel-overlay {
             position: fixed;
             inset: 0;
@@ -580,10 +635,19 @@
 
         body[data-vaii-theme="light"] .help-drawer,
         body[data-vaii-theme="light"] .mode-box,
-        body[data-vaii-theme="light"] .output-box {
+        body[data-vaii-theme="light"] .output-box,
+        body[data-vaii-theme="light"] .lang-section-toggle,
+        body[data-vaii-theme="light"] .lang-section-body,
+        body[data-vaii-theme="light"] .lang-option-btn {
             background-color: #f5f7fa !important;
             color: #202124 !important;
             border-color: #d5d9e0 !important;
+        }
+
+        body[data-vaii-theme="light"] .lang-option-btn.active {
+            border-color: #28a745 !important;
+            background-color: #e6f4ea !important;
+            color: #137333 !important;
         }
 
         body[data-vaii-theme="light"] input:not([type="radio"]):not([type="checkbox"]),
@@ -641,7 +705,7 @@
     <div class="app-container">
         <header>
             <h1>⚡ VAII</h1>
-            <p>Virtual Assistant with Internet Integrations</p>
+            <p id="header-subtitle">Virtual Assistant with Internet Integrations</p>
         </header>
 
         <main>
@@ -656,7 +720,7 @@
                     
                     <button id="auth-submit-btn" class="auth-btn" style="background: #007bff;">Log In</button>
 
-                    <div style="text-align: center; color: #666; font-size: 0.85rem; margin: 5px 0;">— OR —</div>
+                    <div id="auth-or-divider" style="text-align: center; color: #666; font-size: 0.85rem; margin: 5px 0;">— OR —</div>
                     
                     <button id="google-signin-btn" class="google-btn">
                         <svg width="18" height="18" viewBox="0 0 24 24">
@@ -665,7 +729,7 @@
                             <path fill="#FBBC05" d="M5.32 14.27a7.16 7.16 0 0 1 0-4.54V6.62H1.21a11.94 11.94 0 0 0 0 10.76l4.11-3.11z"/>
                             <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.18 2.12 1.21 6.62l4.11 3.11c.94-2.85 3.57-4.98 6.68-4.98z"/>
                         </svg>
-                        Sign in with Google
+                        <span id="google-signin-label">Sign in with Google</span>
                     </button>
 
                     <div style="text-align: center;">
@@ -691,22 +755,22 @@
                     <!-- NAVIGATION BUTTON BAR -->
                     <div class="widget-header">
                         <button id="contact-chat-toggle" class="nav-hub-btn chat-style" title="Open Contact Chat">
-                            <span>💬</span> Chat
+                            <span>💬</span> <span data-i18n="nav_chat">Chat</span>
                         </button>
                         <button id="history-toggle" class="nav-hub-btn history-style" title="Gemini Chat History">
-                            <span>📜</span> History
+                            <span>📜</span> <span data-i18n="nav_history">History</span>
                         </button>
                         <button id="help-toggle" class="nav-hub-btn help-style" title="System Operation Guide">
-                            <span>❓</span> Guide
+                            <span>❓</span> <span data-i18n="nav_guide">Guide</span>
                         </button>
                         <button id="school-launch-btn" class="nav-hub-btn" title="Open VAII School" style="background:#173d2a;border:1px solid #2b8655;color:#caffdc;">
-                            <span>📚</span> School
+                            <span>📚</span> <span data-i18n="nav_school">School</span>
                         </button>
                         <button id="maps-launch-btn" class="nav-hub-btn" title="Open VAII Maps" style="background:#153044;border:1px solid #247aa5;color:#c7ecff;">
-                            <span>🗺️</span> Maps
+                            <span>🗺️</span> <span data-i18n="nav_maps">Maps</span>
                         </button>
                         <button id="omnimodel-launch-btn" class="nav-hub-btn" title="Open VAII Build" style="background:#292044;border:1px solid #7258c8;color:#dfd3ff;">
-                            <span>🧠</span> Build
+                            <span>🧠</span> <span data-i18n="nav_build">Build</span>
                         </button>
                     </div>
 
@@ -919,8 +983,8 @@
                     <!-- HISTORY DRAWER -->
                     <div id="history-drawer" class="help-drawer">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                            <strong>📜 Saved Gemini Chats:</strong>
-                            <button id="new-chat-btn" style="background: #28a745; color: white; border: none; padding: 4px 10px; border-radius: 4px; font-size: 0.75rem; cursor: pointer; font-weight: bold;">➕ New Chat</button>
+                            <strong data-i18n="history_title">📜 Saved Gemini Chats:</strong>
+                            <button id="new-chat-btn" style="background: #28a745; color: white; border: none; padding: 4px 10px; border-radius: 4px; font-size: 0.75rem; cursor: pointer; font-weight: bold;" data-i18n="history_new">➕ New Chat</button>
                         </div>
                         <div id="history-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto; margin-top: 5px; padding-right: 2px;"></div>
                     </div>
@@ -928,31 +992,31 @@
                     <!-- SYSTEM PREFERENCES DRAWER -->
                     <div id="prefs-drawer" class="help-drawer">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                            <strong>⚙️ System Preferences:</strong>
+                            <strong data-i18n="prefs_title">⚙️ System Preferences:</strong>
                             <span id="prefs-close-btn" style="cursor: pointer; color: #dc3545; font-weight: bold; font-size: 0.85rem;">✕</span>
                         </div>
                         <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 6px;">
-                            <label for="prefs-theme-select" style="font-size: 0.75rem; color: #aaa; font-weight: bold;">Theme:</label>
+                            <label for="prefs-theme-select" style="font-size: 0.75rem; color: #aaa; font-weight: bold;" data-i18n="prefs_theme">Theme:</label>
                             <select id="prefs-theme-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #3d3d3d; border-radius: 6px; padding: 8px; font-size: 0.82rem;">
-                                <option value="dark">Dark (default)</option>
-                                <option value="light">Light (experimental)</option>
+                                <option value="dark" data-i18n="prefs_theme_dark">Dark (default)</option>
+                                <option value="light" data-i18n="prefs_theme_light">Light (experimental)</option>
                             </select>
                             <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35; margin-top: 2px;">
                                 <input type="checkbox" id="prefs-autocorrect-toggle" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
-                                <span><strong style="color: #ddd;">Command autocorrect (experimental)</strong><br>Correct likely typos in command names, such as “opem gemini” to “open gemini”. Off by default.</span>
+                                <span><strong style="color: #ddd;" data-i18n="prefs_autocorrect_title">Command autocorrect (experimental)</strong><br><span data-i18n="prefs_autocorrect_desc">Correct likely typos in command names, such as “opem gemini” to “open gemini”. Off by default.</span></span>
                             </label>
-                            <label style="font-size: 0.75rem; color: #aaa; font-weight: bold;">Custom System Instructions:</label>
+                            <label style="font-size: 0.75rem; color: #aaa; font-weight: bold;" data-i18n="prefs_instructions">Custom System Instructions:</label>
                             <textarea id="prefs-instructions-input" style="width: 100%; height: 65px; background: #1a1a1a; color: #fff; border: 1px solid #3d3d3d; border-radius: 6px; padding: 8px; font-family: inherit; font-size: 0.82rem; resize: vertical; box-sizing: border-box;" placeholder="Type persona parameters for the Gemini mode..."></textarea>
 
-                            <label for="gemini-model-select" style="font-size: 0.75rem; color: #aaa; font-weight: bold;">Gemini Chat Model:</label>
+                            <label for="gemini-model-select" style="font-size: 0.75rem; color: #aaa; font-weight: bold;" data-i18n="prefs_model">Gemini Chat Model:</label>
                             <select id="gemini-model-select" aria-label="Gemini chat model" disabled style="width: 100%; background: #1a1a1a; color: #eee; border: 1px solid #3d3d3d; border-radius: 6px; padding: 8px; font-size: 0.82rem;">
                                 <option value="">Loading models...</option>
                             </select>
                             <div id="gemini-model-status" role="status" aria-live="polite" style="margin-top: -4px; color: #888; font-size: 0.68rem;"></div>
 
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
-                                <label style="font-size: 0.75rem; color: #aaa; font-weight: bold;">Custom Gemini API Key:</label>
-                                <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color: #4da3ff; font-size: 0.72rem; text-decoration: underline; font-weight: bold;">Get key here ↗</a>
+                                <label style="font-size: 0.75rem; color: #aaa; font-weight: bold;" data-i18n="prefs_api_key">Custom Gemini API Key:</label>
+                                <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color: #4da3ff; font-size: 0.72rem; text-decoration: underline; font-weight: bold;" data-i18n="prefs_get_key">Get key here ↗</a>
                             </div>
                             <input type="password" id="prefs-api-key-input" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #3d3d3d; border-radius: 6px; padding: 8px; font-size: 0.82rem; box-sizing: border-box;" placeholder="AIzaSy..." autocomplete="off">
                             <div id="api-key-note" style="font-size: 0.72rem; color: #4da3ff; font-style: italic; line-height: 1.3; background: #112233; border: 1px solid #1d4ed8; padding: 6px 8px; border-radius: 4px; display: none;">
@@ -960,31 +1024,51 @@
                             </div>
 
                             <div style="border: 1px solid #3d3d3d; border-radius: 6px; padding: 9px; display: flex; flex-direction: column; gap: 7px;">
-                                <strong style="font-size: 0.78rem; color: #ddd;">Notifications</strong>
+                                <strong style="font-size: 0.78rem; color: #ddd;" data-i18n="prefs_notifications">Notifications</strong>
                                 <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
                                     <input type="checkbox" id="prefs-notifications-enabled" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
-                                    <span>Enable browser notifications</span>
+                                    <span data-i18n="prefs_notif_enable">Enable browser notifications</span>
                                 </label>
                                 <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
                                     <input type="checkbox" id="prefs-notifications-chat" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
-                                    <span>Contact Chat</span>
+                                    <span data-i18n="nav_chat">Contact Chat</span>
                                 </label>
                                 <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
                                     <input type="checkbox" id="prefs-notifications-school" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
-                                    <span>VAII School assessments</span>
+                                    <span data-i18n="prefs_notif_school">VAII School assessments</span>
                                 </label>
                                 <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
                                     <input type="checkbox" id="prefs-notifications-maps" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
-                                    <span>VAII Maps turns during live navigation (Developer mode required)</span>
+                                    <span data-i18n="prefs_notif_maps">VAII Maps turns during live navigation (Developer mode required)</span>
                                 </label>
                                 <span id="prefs-notifications-status" role="status" aria-live="polite" style="font-size: 0.7rem; color: #aaa;"></span>
                             </div>
-                            <button id="prefs-save-btn" style="background: #007bff; color: white; border: none; padding: 6px 12px; border-radius: 4px; font-size: 0.8rem; cursor: pointer; font-weight: bold; width: 100%; margin-top: 4px; transition: background 0.2s ease;">Save Preferences</button>
+
+                            <!-- LANGUAGE SECTION -->
+                            <div style="display: flex; flex-direction: column;">
+                                <button type="button" id="prefs-lang-toggle" class="lang-section-toggle" aria-expanded="false" aria-controls="prefs-lang-body">
+                                    <span data-i18n="prefs_lang_section">🌐 Language / Idioma</span>
+                                    <span id="prefs-lang-current-badge" style="color: #7ee787; font-size: 0.72rem;">English ▾</span>
+                                </button>
+                                <div id="prefs-lang-body" class="lang-section-body">
+                                    <div class="lang-btn-group">
+                                        <button type="button" id="lang-btn-en" class="lang-option-btn active" data-lang="en">🇺🇸 English</button>
+                                        <button type="button" id="lang-btn-es" class="lang-option-btn" data-lang="es">🇪🇸 Español</button>
+                                    </div>
+                                    <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.73rem; line-height: 1.35; margin-top: 2px;">
+                                        <input type="checkbox" id="prefs-lang-auto-location" style="width: auto; margin: 2px 0 0; accent-color: #28a745;" checked>
+                                        <span data-i18n="prefs_lang_auto">Auto-detect language from my location (turn off to lock selected language)</span>
+                                    </label>
+                                    <div id="prefs-lang-status" role="status" aria-live="polite" style="font-size: 0.68rem; color: #888;"></div>
+                                </div>
+                            </div>
+
+                            <button id="prefs-save-btn" style="background: #007bff; color: white; border: none; padding: 6px 12px; border-radius: 4px; font-size: 0.8rem; cursor: pointer; font-weight: bold; width: 100%; margin-top: 4px; transition: background 0.2s ease;" data-i18n="prefs_save">Save Preferences</button>
                             <div style="border: 1px solid #3d3d3d; border-radius: 6px; padding: 9px; display: flex; flex-direction: column; gap: 7px;">
-                                <strong style="font-size: 0.78rem; color: #ddd;">Developer Settings</strong>
+                                <strong style="font-size: 0.78rem; color: #ddd;" data-i18n="prefs_dev_title">Developer Settings</strong>
                                 <label style="display: flex; align-items: flex-start; gap: 8px; color: #aaa; font-size: 0.75rem; line-height: 1.35;">
                                     <input type="checkbox" id="prefs-developer-mode-toggle" style="width: auto; margin: 2px 0 0; accent-color: #28a745;">
-                                    <span><strong style="color: #ddd;">Developer mode</strong><br>Unlocks experimental voice-guided live navigation in VAII Maps. Voice directions may be inaccurate or incomplete; use your judgment and follow local signs and laws.</span>
+                                    <span><strong style="color: #ddd;" data-i18n="prefs_dev_mode">Developer mode</strong><br><span data-i18n="prefs_dev_desc">Unlocks experimental voice-guided live navigation in VAII Maps. Voice directions may be inaccurate or incomplete; use your judgment and follow local signs and laws.</span></span>
                                 </label>
                                 <span style="font-size: 0.72rem; color: #aaa; line-height: 1.4;">Connect VAII integrations to an MCP-compatible AI, such as Claude. School guidance tells the AI not to give answers to assessments or graded work. Contact Chat is not included; open VAII to use it.</span>
                                 <label for="mcp-server-url" style="font-size: 0.72rem; color: #aaa; font-weight: bold;">MCP server URL:</label>
@@ -999,15 +1083,15 @@
 
                     <!-- MODE SELECTOR AT TOP -->
                     <div class="search-container">
-                        <div style="text-align: center; font-size: 0.75rem; color: #888; margin-bottom: 4px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px;">Assistant Engine Mode</div>
+                        <div style="text-align: center; font-size: 0.75rem; color: #888; margin-bottom: 4px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px;" data-i18n="mode_title">Assistant Engine Mode</div>
                         
                         <div style="display: flex; gap: 12px; justify-content: center; margin-bottom: 6px;">
                             <div class="mode-box">
                                 <label style="display: flex; align-items: flex-start; gap: 6px; cursor: pointer; user-select: none; font-size: 0.88rem; color: #ccc; font-weight: bold; line-height: 1.25;">
                                     <input type="radio" name="vaii-mode" value="native" checked style="width: auto !important; height: auto !important; margin: 2px 0 0 0; padding: 0;"> 
-                                    <span>⚡️ VAII<br>Native</span>
+                                    <span>⚡️ VAII<br><span data-i18n="mode_native_label">Native</span></span>
                                 </label>
-                                <div class="mode-desc" style="color: #777;">
+                                <div class="mode-desc" style="color: #777;" data-i18n="mode_native_desc">
                                     Runs web integrations: weather, crypto, maps, arithmetic, QR, and code sandboxes.
                                 </div>
                             </div>
@@ -1016,11 +1100,11 @@
                                 <div style="display: flex; justify-content: space-between; align-items: flex-start;">
                                     <label style="display: flex; align-items: flex-start; gap: 6px; cursor: pointer; user-select: none; font-size: 0.88rem; color: #ccc; font-weight: bold; line-height: 1.25;">
                                         <input type="radio" name="vaii-mode" value="gemini" style="width: auto !important; height: auto !important; margin: 2px 0 0 0; padding: 0;"> 
-                                        <span>Gemini<br>Ecosystem</span>
+                                        <span>Gemini<br><span data-i18n="mode_gemini_label">Ecosystem</span></span>
                                     </label>
                                     <span id="prefs-toggle-btn" style="cursor: pointer; font-size: 0.85rem; padding: 2px; color: #888; transition: color 0.2s;" title="System Preferences">⚙️</span>
                                 </div>
-                                <div class="mode-desc" style="color: #b185ff;">
+                                <div class="mode-desc" style="color: #b185ff;" data-i18n="mode_gemini_desc">
                                     Conversational AI, vision analysis, continuous reasoning threads, and custom personas.
                                 </div>
                             </div>
@@ -1082,16 +1166,16 @@
 
                     <!-- BOTTOM FOOTER -->
                     <div class="card-footer-nav">
-                        <a href="privacy.html" style="text-decoration: none; color: #4da3ff; font-weight: bold; font-size: 0.85rem;">
+                        <a href="privacy.html" style="text-decoration: none; color: #4da3ff; font-weight: bold; font-size: 0.85rem;" data-i18n="footer_privacy">
                             ▶ Privacy Policy
                         </a>
-                        <button id="logout-action-btn" class="logout-btn">Log Out</button>
+                        <button id="logout-action-btn" class="logout-btn" data-i18n="footer_logout">Log Out</button>
                     </div>
                 </section>
                 <div id="omnimodel-overlay" class="omnimodel-overlay" role="dialog" aria-modal="true" aria-label="VAII Build">
                     <div class="omnimodel-overlay-header">
                         <span>🧠 VAII Build</span>
-                        <button id="omnimodel-close-btn" type="button" aria-label="Close VAII Build" style="background:#252a36;border:1px solid #4b5563;color:#fff;padding:6px 12px;border-radius:6px;cursor:pointer;">Close ✕</button>
+                        <button id="omnimodel-close-btn" type="button" aria-label="Close VAII Build" style="background:#252a36;border:1px solid #4b5563;color:#fff;padding:6px 12px;border-radius:6px;cursor:pointer;" data-i18n="overlay_close">Close ✕</button>
                     </div>
                     <iframe id="omnimodel-frame" title="VAII Build workspace" loading="lazy"></iframe>
                 </div>
@@ -1101,5 +1185,237 @@
 
     <!-- ENGINE MODULE -->
     <script type="module" src="script.js"></script>
+
+    <!-- LANGUAGE / SPANISH MODE -->
+    <script>
+        (function () {
+            const LANG_KEY = "vaii_lang";
+            const LANG_AUTO_KEY = "vaii_lang_auto_location";
+            const SPANISH_COUNTRIES = new Set([
+                "ES", "MX", "AR", "CO", "CL", "PE", "VE", "EC", "GT", "CU",
+                "BO", "DO", "HN", "PY", "SV", "NI", "CR", "PA", "UY", "PR", "GQ"
+            ]);
+
+            const I18N = {
+                en: {
+                    header_subtitle: "Virtual Assistant with Internet Integrations",
+                    auth_title: "🔒 Account Sign In",
+                    auth_email_ph: "Email Address",
+                    auth_password_ph: "Password",
+                    auth_submit: "Log In",
+                    auth_or: "— OR —",
+                    auth_google: "Sign in with Google",
+                    auth_toggle: "Need an account? Register instead",
+                    nav_chat: "Chat",
+                    nav_history: "History",
+                    nav_guide: "Guide",
+                    nav_school: "School",
+                    nav_maps: "Maps",
+                    nav_build: "Build",
+                    history_title: "📜 Saved Gemini Chats:",
+                    history_new: "➕ New Chat",
+                    prefs_title: "⚙️ System Preferences:",
+                    prefs_theme: "Theme:",
+                    prefs_theme_dark: "Dark (default)",
+                    prefs_theme_light: "Light (experimental)",
+                    prefs_autocorrect_title: "Command autocorrect (experimental)",
+                    prefs_autocorrect_desc: "Correct likely typos in command names, such as “opem gemini” to “open gemini”. Off by default.",
+                    prefs_instructions: "Custom System Instructions:",
+                    prefs_instructions_ph: "Type persona parameters for the Gemini mode...",
+                    prefs_model: "Gemini Chat Model:",
+                    prefs_api_key: "Custom Gemini API Key:",
+                    prefs_get_key: "Get key here ↗",
+                    prefs_notifications: "Notifications",
+                    prefs_notif_enable: "Enable browser notifications",
+                    prefs_notif_school: "VAII School assessments",
+                    prefs_notif_maps: "VAII Maps turns during live navigation (Developer mode required)",
+                    prefs_lang_section: "🌐 Language / Idioma",
+                    prefs_lang_auto: "Auto-detect language from my location (turn off to lock selected language)",
+                    prefs_save: "Save Preferences",
+                    prefs_dev_title: "Developer Settings",
+                    prefs_dev_mode: "Developer mode",
+                    prefs_dev_desc: "Unlocks experimental voice-guided live navigation in VAII Maps. Voice directions may be inaccurate or incomplete; use your judgment and follow local signs and laws.",
+                    mode_title: "Assistant Engine Mode",
+                    mode_native_label: "Native",
+                    mode_native_desc: "Runs web integrations: weather, crypto, maps, arithmetic, QR, and code sandboxes.",
+                    mode_gemini_label: "Ecosystem",
+                    mode_gemini_desc: "Conversational AI, vision analysis, continuous reasoning threads, and custom personas.",
+                    input_ph: "Type a command or / for shortcuts...",
+                    footer_privacy: "▶ Privacy Policy",
+                    footer_logout: "Log Out",
+                    overlay_close: "Close ✕",
+                    lang_status_locked: "Language locked to English.",
+                    lang_status_detecting: "Checking location for language…",
+                    lang_status_auto: "Auto-detected English from location."
+                },
+                es: {
+                    header_subtitle: "Asistente Virtual con Integraciones de Internet",
+                    auth_title: "🔒 Iniciar Sesión",
+                    auth_email_ph: "Correo electrónico",
+                    auth_password_ph: "Contraseña",
+                    auth_submit: "Iniciar sesión",
+                    auth_or: "— O —",
+                    auth_google: "Iniciar sesión con Google",
+                    auth_toggle: "¿No tienes cuenta? Regístrate",
+                    nav_chat: "Chat",
+                    nav_history: "Historial",
+                    nav_guide: "Guía",
+                    nav_school: "Escuela",
+                    nav_maps: "Mapas",
+                    nav_build: "Build",
+                    history_title: "📜 Chats de Gemini guardados:",
+                    history_new: "➕ Nuevo chat",
+                    prefs_title: "⚙️ Preferencias del Sistema:",
+                    prefs_theme: "Tema:",
+                    prefs_theme_dark: "Oscuro (predeterminado)",
+                    prefs_theme_light: "Claro (experimental)",
+                    prefs_autocorrect_title: "Autocorrección de comandos (experimental)",
+                    prefs_autocorrect_desc: "Corrige errores tipográficos en comandos, como “opem gemini” por “open gemini”. Desactivado por defecto.",
+                    prefs_instructions: "Instrucciones personalizadas del sistema:",
+                    prefs_instructions_ph: "Escribe parámetros de personalidad para el modo Gemini...",
+                    prefs_model: "Modelo de chat de Gemini:",
+                    prefs_api_key: "Clave API personalizada de Gemini:",
+                    prefs_get_key: "Obtener clave ↗",
+                    prefs_notifications: "Notificaciones",
+                    prefs_notif_enable: "Activar notificaciones del navegador",
+                    prefs_notif_school: "Evaluaciones de VAII School",
+                    prefs_notif_maps: "Giros de VAII Maps durante navegación en vivo (requiere modo desarrollador)",
+                    prefs_lang_section: "🌐 Idioma / Language",
+                    prefs_lang_auto: "Detectar idioma automáticamente según mi ubicación (desactívalo para fijar el idioma)",
+                    prefs_save: "Guardar Preferencias",
+                    prefs_dev_title: "Configuración de Desarrollador",
+                    prefs_dev_mode: "Modo desarrollador",
+                    prefs_dev_desc: "Desbloquea la navegación por voz experimental en VAII Maps. Las indicaciones pueden ser inexactas o incompletas; sigue las señales locales y las leyes.",
+                    mode_title: "Modo del Motor Asistente",
+                    mode_native_label: "Nativo",
+                    mode_native_desc: "Ejecuta integraciones web: clima, cripto, mapas, aritmética, QR y sandboxes de código.",
+                    mode_gemini_label: "Ecosistema",
+                    mode_gemini_desc: "IA conversacional, análisis visual, hilos de razonamiento y personalidades personalizadas.",
+                    input_ph: "Escribe un comando o / para atajos...",
+                    footer_privacy: "▶ Política de Privacidad",
+                    footer_logout: "Cerrar Sesión",
+                    overlay_close: "Cerrar ✕",
+                    lang_status_locked: "Idioma fijado en Español.",
+                    lang_status_detecting: "Comprobando ubicación para idioma…",
+                    lang_status_auto: "Español detectado automáticamente según tu ubicación."
+                }
+            };
+
+            const toggleBtn = document.getElementById("prefs-lang-toggle");
+            const bodyEl = document.getElementById("prefs-lang-body");
+            const badgeEl = document.getElementById("prefs-lang-current-badge");
+            const statusEl = document.getElementById("prefs-lang-status");
+            const autoCheckbox = document.getElementById("prefs-lang-auto-location");
+            const btnEn = document.getElementById("lang-btn-en");
+            const btnEs = document.getElementById("lang-btn-es");
+
+            function isAutoEnabled() {
+                const saved = localStorage.getItem(LANG_AUTO_KEY);
+                return saved === null ? true : saved === "true";
+            }
+
+            function getSavedLang() {
+                const saved = localStorage.getItem(LANG_KEY);
+                return saved === "es" ? "es" : "en";
+            }
+
+            function applyLanguage(lang, statusText) {
+                const normalized = lang === "es" ? "es" : "en";
+                const dict = I18N[normalized];
+                document.documentElement.lang = normalized;
+                localStorage.setItem(LANG_KEY, normalized);
+
+                document.querySelectorAll("[data-i18n]").forEach(el => {
+                    const key = el.getAttribute("data-i18n");
+                    if (dict[key]) el.textContent = dict[key];
+                });
+
+                const setText = (id, val) => {
+                    const el = document.getElementById(id);
+                    if (el) el.textContent = val;
+                };
+                const setPh = (id, val) => {
+                    const el = document.getElementById(id);
+                    if (el) el.placeholder = val;
+                };
+
+                setText("header-subtitle", dict.header_subtitle);
+                setText("auth-title", dict.auth_title);
+                setPh("auth-email", dict.auth_email_ph);
+                setPh("auth-password", dict.auth_password_ph);
+                setText("auth-submit-btn", dict.auth_submit);
+                setText("auth-or-divider", dict.auth_or);
+                setText("google-signin-label", dict.auth_google);
+                setText("auth-toggle", dict.auth_toggle);
+                setPh("prefs-instructions-input", dict.prefs_instructions_ph);
+                setPh("hub-input", dict.input_ph);
+
+                if (btnEn && btnEs) {
+                    btnEn.classList.toggle("active", normalized === "en");
+                    btnEs.classList.toggle("active", normalized === "es");
+                }
+                if (badgeEl) {
+                    badgeEl.textContent = (normalized === "es" ? "Español" : "English") + " ▾";
+                }
+                if (statusEl && statusText !== undefined) {
+                    statusEl.textContent = statusText;
+                }
+            }
+
+            async function detectLanguageFromLocation() {
+                if (!isAutoEnabled()) return;
+                const currentDict = I18N[getSavedLang()];
+                if (statusEl) statusEl.textContent = currentDict.lang_status_detecting;
+                try {
+                    const res = await fetch("https://ipapi.co/json/", { cache: "no-store" });
+                    if (!res.ok) throw new Error("Location lookup failed");
+                    const data = await res.json();
+                    const country = String(data.country_code || "").toUpperCase();
+                    if (!isAutoEnabled()) return;
+                    const detectedLang = SPANISH_COUNTRIES.has(country) ? "es" : "en";
+                    applyLanguage(detectedLang, I18N[detectedLang].lang_status_auto + (country ? ` (${country})` : ""));
+                } catch {
+                    if (statusEl) statusEl.textContent = "";
+                }
+            }
+
+            if (toggleBtn && bodyEl) {
+                toggleBtn.addEventListener("click", () => {
+                    const open = bodyEl.classList.toggle("open");
+                    toggleBtn.setAttribute("aria-expanded", String(open));
+                });
+            }
+
+            if (autoCheckbox) {
+                autoCheckbox.checked = isAutoEnabled();
+                autoCheckbox.addEventListener("change", () => {
+                    localStorage.setItem(LANG_AUTO_KEY, String(autoCheckbox.checked));
+                    if (autoCheckbox.checked) {
+                        detectLanguageFromLocation();
+                    } else {
+                        const lang = getSavedLang();
+                        applyLanguage(lang, I18N[lang].lang_status_locked);
+                    }
+                });
+            }
+
+            [btnEn, btnEs].forEach(btn => {
+                if (!btn) return;
+                btn.addEventListener("click", () => {
+                    const chosen = btn.dataset.lang === "es" ? "es" : "en";
+                    localStorage.setItem(LANG_AUTO_KEY, "false");
+                    if (autoCheckbox) autoCheckbox.checked = false;
+                    applyLanguage(chosen, I18N[chosen].lang_status_locked);
+                });
+            });
+
+            // Initialize on load (English default, then location check if auto-detect is on)
+            const initialLang = getSavedLang();
+            applyLanguage(initialLang, isAutoEnabled() ? "" : I18N[initialLang].lang_status_locked);
+            if (isAutoEnabled()) {
+                detectLanguageFromLocation();
+            }
+        })();
+    </script>
 </body>
 </html>
