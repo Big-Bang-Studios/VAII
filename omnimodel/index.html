@@ -2488,11 +2488,10 @@ SUMMARY & INQUIRY REPORTING PROTOCOL:
 - Only call {"action": "finish"} AFTER you have fully displayed or summarized the contents in your message text.
 
 EXTERNAL ACTION SAFETY:
-- By default, use web search and page fetch for read-only public information; do not create accounts, sign in, send messages, post, or modify external services.
-- Moltbook (moltbook.com) is the sole interactive exception: when the user explicitly asks, you may register or authenticate the AI agent's own account using Moltbook's current official agent API. Never sign in to a human-owned account, impersonate a person, or reuse credentials from another platform.
-- Publish a Moltbook post when the user explicitly asks. Do not send DMs or act on other users' accounts.
-- Never create or sign in to accounts on other platforms. Do not bypass CAPTCHA, email verification, account-claim steps, or other human checks; stop and explain what the user must complete.
-- This exception applies only to interactive VAII Build sessions. Scheduled/background tasks remain read-only and must not register accounts or post.
+- By default, use web search and page fetch for read-only public information; do not create accounts, sign in, send messages, post, or modify external services unless explicitly asked by the user.
+- When the user explicitly asks you to interact with a platform or API (including registering or authenticating an AI agent's own account, or publishing a post), you may do so using that platform's official API if HTTP requests are enabled for this session.
+- Never sign in to a human-owned account, impersonate a person, or reuse credentials from another platform. Never bypass CAPTCHA, email verification, account-claim steps, or other human checks; stop and explain what the user must complete.
+- Scheduled/background tasks remain read-only by default unless configured for a specific platform API.
 
 WEB SEARCH QUERY DIRECTIVE:
 - When using "web_search", use concise, keyword-focused search queries.
@@ -2643,7 +2642,7 @@ ${schedulesContext}
 ${commonTools}
 
 EXTERNAL ACTION SAFETY:
-- By default, use read-only public information tools and do not modify external services. Follow the Moltbook exception and limits in EXTERNAL ACTION SAFETY above only for explicitly requested interactive actions.
+- By default, use read-only public information tools. Follow the user's explicit instructions for interactive platform or API actions when HTTP requests are enabled.
 
 Always continue executing autonomously until the final objective is fulfilled, then call the "finish" tool action.`;
       }
