@@ -116,18 +116,19 @@
         .widget-header {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 8px;
+            gap: 5px;
             width: 100%;
-            margin-bottom: 14px;
+            margin-bottom: 10px;
             flex-shrink: 0;
         }
 
-        @media (min-width: 480px) {
+        @media (min-width: 360px) {
             .app-container {
-                max-width: 560px;
+                max-width: 480px;
             }
             .widget-header {
                 grid-template-columns: repeat(6, minmax(0, 1fr));
+                gap: 4px;
             }
         }
 
@@ -136,11 +137,11 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            gap: 4px;
-            padding: 9px 6px;
-            border-radius: 8px;
+            gap: 3px;
+            padding: 7px 2px;
+            border-radius: 7px;
             font-weight: bold;
-            font-size: 0.76rem;
+            font-size: 0.68rem;
             cursor: pointer;
             transition: transform 0.15s ease;
             text-align: center;
