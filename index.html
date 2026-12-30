@@ -1301,6 +1301,29 @@
                 }
             };
 
+            const DYNAMIC_PHRASES_ES = [
+                ["Assistant:", "Asistente:"],
+                ["Hello! How can I help you today? System initialized.", "¡Hola! ¿Cómo puedo ayudarte hoy? Sistema inicializado."],
+                ["Welcome to VAII Native! Enter a search query, app routing command, calculation sequence, weather location, translation phrase, crypto ticker, map request, or art prompt to begin...", "¡Bienvenido a VAII Nativo! Escribe una búsqueda, comando, cálculo, clima, traducción, cripto, mapa o prompt de arte para comenzar..."],
+                ["I have provided the most relevant text of each information source related to", "He proporcionado el texto más relevante de cada fuente de información relacionada con"]
+            ];
+
+            function translateOutputBox() {
+                if (document.documentElement.lang !== "es") return;
+                const output = document.getElementById("weather-output");
+                if (!output) return;
+
+                const walker = document.createTreeWalker(output, NodeFilter.SHOW_TEXT);
+                let node;
+                while ((node = walker.nextNode())) {
+                    let text = node.nodeValue;
+                    for (const [en, es] of DYNAMIC_PHRASES_ES) {
+                        if (text.includes(en)) text = text.replaceAll(en, es);
+                    }
+                    if (text !== node.nodeValue) node.nodeValue = text;
+                }
+            }
+
             const toggleBtn = document.getElementById("prefs-lang-toggle");
             const bodyEl = document.getElementById("prefs-lang-body");
             const badgeEl = document.getElementById("prefs-lang-current-badge");
@@ -1360,6 +1383,8 @@
                 if (statusEl && statusText !== undefined) {
                     statusEl.textContent = statusText;
                 }
+
+                translateOutputBox();
             }
 
             async function detectLanguageFromLocation() {
@@ -1408,6 +1433,14 @@
                     applyLanguage(chosen, I18N[chosen].lang_status_locked);
                 });
             });
+
+            const outputEl = document.getElementById("weather-output");
+            if (outputEl) {
+                new MutationObserver(translateOutputBox).observe(outputEl, {
+                    childList: true,
+                    subtree: true
+                });
+            }
 
             // Initialize on load (English default, then location check if auto-detect is on)
             const initialLang = getSavedLang();
