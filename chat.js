@@ -39,6 +39,12 @@ let activeRoomEnded = false;
 const endedRoomIds = new Set();
 let messageSnapshotSequence = 0;
 let unsubscribeMessages = null;
+let unsubscribeRoomCall = null;
+let unsubscribeActiveRoom = null;
+let unsubscribeCallCandidates = null;
+let activeCall = null;
+let incomingCall = null;
+let callSetupInProgress = false;
 let messageNotificationUnsubscribers = new Map();
 let onChatNotification = () => {};
 let returnFocusToTerminal = false;
@@ -103,6 +109,34 @@ export function hasExpectedRoomParticipants(participants, firstUid, secondUid) {
         new Set(participants).size === 2 &&
         participants[0] === expected[0] &&
         participants[1] === expected[1];
+}
+
+export function isValidRoomCallData(callData, currentUid, contactUid) {
+    if (!callData ||
+        !hasExpectedRoomParticipants(callData.participants, currentUid, contactUid) ||
+        typeof callData.callId !== "string" ||
+        !/^[A-Za-z0-9_-]{22}$/.test(callData.callId) ||
+        !["voice", "video"].includes(callData.type) ||
+        !["ringing", "accepted", "rejected", "ended"].includes(callData.status) ||
+        !callData.participants.includes(callData.fromUid) ||
+        !callData.participants.includes(callData.toUid) ||
+        callData.fromUid === callData.toUid) {
+        return false;
+    }
+
+    if (callData.status === "ringing") {
+        return callData.offer?.type === "offer" &&
+            typeof callData.offer.sdp === "string" &&
+            callData.offer.sdp.length > 0 &&
+            callData.offer.sdp.length <= 200000;
+    }
+    if (callData.status === "accepted") {
+        return callData.answer?.type === "answer" &&
+            typeof callData.answer.sdp === "string" &&
+            callData.answer.sdp.length > 0 &&
+            callData.answer.sdp.length <= 200000;
+    }
+    return true;
 }
 
 export function getOtherRoomParticipant(participants, currentUid) {
@@ -738,6 +772,399 @@ async function getFirebaseModules() {
     return firebaseModulesPromise;
 }
 
+function getRoomCallRef(firebase, roomId) {
+    return firebase.doc(firebase.db, "vaii_rooms", roomId, "calls", "active");
+}
+
+function getCallCandidatesRef(firebase, session) {
+    return firebase.collection(
+        firebase.db,
+        "vaii_rooms", session.roomId, "calls", "active",
+        "sessions", session.callId, "candidates"
+    );
+}
+
+function showIncomingCall(callData) {
+    incomingCall = callData;
+    elements.incomingCall.hidden = false;
+    elements.incomingCallLabel.textContent = `${getContactDisplayName(activeContact)} is calling (${callData.type}).`;
+    elements.acceptCall.disabled = false;
+    elements.rejectCall.disabled = false;
+    setStatus(`Incoming ${callData.type} call…`);
+}
+
+function clearIncomingCall() {
+    incomingCall = null;
+    if (!elements) return;
+    elements.incomingCall.hidden = true;
+    elements.incomingCallLabel.textContent = "";
+    elements.acceptCall.disabled = true;
+    elements.rejectCall.disabled = true;
+}
+
+function setCallPanel(session) {
+    elements.callPanel.hidden = false;
+    elements.callLabel.textContent = `${session.type === "video" ? "Video" : "Voice"} call`;
+    elements.localVideo.hidden = session.type !== "video";
+    elements.remoteVideo.hidden = session.type !== "video";
+    elements.callAudio.hidden = session.type === "video";
+    elements.callAudio.muted = session.type === "video";
+    elements.remoteVideo.muted = session.type !== "video";
+    elements.localVideo.srcObject = session.localStream;
+    elements.callAudio.srcObject = session.remoteStream;
+    elements.remoteVideo.srcObject = session.remoteStream;
+    elements.voiceCall.disabled = true;
+    elements.videoCall.disabled = true;
+    elements.hangupCall.disabled = false;
+}
+
+function finishCallLocally(session, message = "") {
+    if (activeCall !== session) return;
+    activeCall = null;
+    unsubscribeCallCandidates?.();
+    unsubscribeCallCandidates = null;
+    session.peerConnection.onicecandidate = null;
+    session.peerConnection.ontrack = null;
+    session.peerConnection.onconnectionstatechange = null;
+    session.peerConnection.close();
+    session.localStream.getTracks().forEach(track => track.stop());
+    elements.localVideo.srcObject = null;
+    elements.remoteVideo.srcObject = null;
+    elements.callAudio.srcObject = null;
+    elements.callPanel.hidden = true;
+    elements.voiceCall.disabled = !activeRoomId || activeRoomEnded;
+    elements.videoCall.disabled = !activeRoomId || activeRoomEnded;
+    elements.hangupCall.disabled = true;
+    if (message && !overlay.hidden) setStatus(message);
+}
+
+async function addRemoteCallCandidate(session, candidateData) {
+    if (activeCall !== session || candidateData.callId !== session.callId) return;
+    const candidate = new RTCIceCandidate({
+        candidate: candidateData.candidate,
+        sdpMid: candidateData.sdpMid,
+        sdpMLineIndex: candidateData.sdpMLineIndex
+    });
+    if (!session.remoteDescriptionSet) {
+        session.pendingRemoteCandidates.push(candidate);
+        return;
+    }
+    await session.peerConnection.addIceCandidate(candidate);
+}
+
+async function flushRemoteCallCandidates(session) {
+    session.remoteDescriptionSet = true;
+    for (const candidate of session.pendingRemoteCandidates.splice(0)) {
+        await session.peerConnection.addIceCandidate(candidate);
+    }
+}
+
+function subscribeToCallCandidates(session, firebase) {
+    const candidates = getCallCandidatesRef(firebase, session);
+    unsubscribeCallCandidates = firebase.onSnapshot(candidates, snapshot => {
+        snapshot.docChanges().forEach(change => {
+            if (change.type !== "added") return;
+            const candidateData = change.doc.data();
+            if (candidateData.uid === session.uid || candidateData.callId !== session.callId) return;
+            addRemoteCallCandidate(session, candidateData).catch(error => {
+                if (activeCall === session) setStatus(`Could not connect call media: ${error.message}`, true);
+            });
+        });
+    }, error => {
+        if (activeCall === session) setStatus(`Could not load call signaling: ${error.message}`, true);
+    });
+}
+
+function listenForLocalCallCandidates(session, firebase) {
+    const candidates = getCallCandidatesRef(firebase, session);
+    session.peerConnection.onicecandidate = event => {
+        if (!event.candidate || activeCall !== session) return;
+        const candidateData = {
+            uid: session.uid,
+            callId: session.callId,
+            candidate: event.candidate.candidate,
+            sdpMid: event.candidate.sdpMid,
+            sdpMLineIndex: event.candidate.sdpMLineIndex,
+            createdAt: firebase.serverTimestamp()
+        };
+        if (!session.signalReady) {
+            session.pendingLocalCandidates.push(candidateData);
+            return;
+        }
+        firebase.addDoc(candidates, candidateData).catch(error => {
+            if (activeCall === session) setStatus(`Could not send call signaling: ${error.message}`, true);
+        });
+    };
+}
+
+async function flushLocalCallCandidates(session, firebase) {
+    session.signalReady = true;
+    const candidates = getCallCandidatesRef(firebase, session);
+    for (const candidate of session.pendingLocalCandidates.splice(0)) {
+        await firebase.addDoc(candidates, candidate);
+    }
+}
+
+async function createCallSession({ firebase, user, contact, roomId, type, role, callId }) {
+    if (typeof RTCPeerConnection !== "function" || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error("This browser does not support WebRTC calls. Use a current browser on HTTPS.");
+    }
+    const localStream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: type === "video"
+    });
+    let peerConnection;
+    try {
+        peerConnection = new RTCPeerConnection({
+            iceServers: [
+                { urls: "stun:stun.l.google.com:19302" },
+                { urls: "stun:stun1.l.google.com:19302" }
+            ]
+        });
+    } catch (error) {
+        localStream.getTracks().forEach(track => track.stop());
+        throw error;
+    }
+    const session = {
+        firebase,
+        uid: user.uid,
+        contactId: contact.id,
+        roomId,
+        type,
+        role,
+        callId: callId || bytesToBase64Url(getWebCrypto().getRandomValues(new Uint8Array(16))),
+        ref: getRoomCallRef(firebase, roomId),
+        localStream,
+        remoteStream: new MediaStream(),
+        peerConnection,
+        remoteDescriptionSet: false,
+        answerApplied: false,
+        callPublished: false,
+        accepted: false,
+        signalReady: false,
+        pendingLocalCandidates: [],
+        pendingRemoteCandidates: []
+    };
+    localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+    peerConnection.ontrack = event => {
+        const stream = event.streams[0];
+        if (stream) {
+            session.remoteStream = stream;
+        } else {
+            session.remoteStream.addTrack(event.track);
+        }
+        if (activeCall === session) {
+            elements.callAudio.srcObject = session.remoteStream;
+            elements.remoteVideo.srcObject = session.remoteStream;
+            elements.callAudio.play().catch(() => {});
+            elements.remoteVideo.play().catch(() => {});
+        }
+    };
+    peerConnection.onconnectionstatechange = () => {
+        if (activeCall !== session) return;
+        if (peerConnection.connectionState === "connected") {
+            setStatus("Call connected peer-to-peer.");
+        } else if (peerConnection.connectionState === "failed") {
+            setStatus("The peer-to-peer connection failed. Google STUN cannot relay calls through every network.", true);
+            endCall(session, true).catch(error => console.error("Could not end failed call:", error));
+        }
+    };
+    return session;
+}
+
+function subscribeToRoomCall(firebase, user, contact, roomId) {
+    unsubscribeRoomCall?.();
+    unsubscribeRoomCall = firebase.onSnapshot(
+        getRoomCallRef(firebase, roomId),
+        snapshot => {
+            if (overlay.hidden || activeRoomId !== roomId || activeContact?.id !== contact.id) return;
+            if (!snapshot.exists()) {
+                clearIncomingCall();
+                return;
+            }
+            const callData = snapshot.data();
+            if (!isValidRoomCallData(callData, user.uid, contact.id)) {
+                setStatus("Ignoring invalid call signaling data.", true);
+                return;
+            }
+
+            if (activeCall?.roomId === roomId) {
+                if (callData.callId !== activeCall.callId) return;
+                if (callData.status === "rejected" || callData.status === "ended") {
+                    finishCallLocally(activeCall, callData.status === "rejected" ? "Call declined." : "Call ended.");
+                    return;
+                }
+                if (activeCall.role === "caller" &&
+                    callData.status === "accepted" &&
+                    callData.answer &&
+                    !activeCall.answerApplied) {
+                    const session = activeCall;
+                    session.answerApplied = true;
+                    session.peerConnection.setRemoteDescription(callData.answer)
+                        .then(() => flushRemoteCallCandidates(session))
+                        .catch(error => {
+                            if (activeCall === session) setStatus(`Could not establish call: ${error.message}`, true);
+                        });
+                }
+                return;
+            }
+
+            if (callData.status === "ringing" &&
+                callData.toUid === user.uid &&
+                callData.fromUid === contact.id &&
+                !incomingCall) {
+                showIncomingCall(callData);
+            } else if (incomingCall?.callId === callData.callId && callData.status !== "ringing") {
+                clearIncomingCall();
+            }
+        },
+        error => setStatus(`Could not listen for calls: ${error.message}`, true)
+    );
+}
+
+async function startCall(type) {
+    if (!activeContact || !activeRoomId || activeRoomEnded || activeCall || incomingCall || callSetupInProgress) return;
+    callSetupInProgress = true;
+    elements.voiceCall.disabled = true;
+    elements.videoCall.disabled = true;
+    const contact = activeContact;
+    const roomId = activeRoomId;
+    let session;
+    try {
+        const user = await getAuthenticatedUser();
+        const firebase = await getFirebaseModules();
+        const ref = getRoomCallRef(firebase, roomId);
+        const previousCall = await firebase.getDoc(ref);
+        if (previousCall.exists() && ["ringing", "accepted"].includes(previousCall.data().status)) {
+            throw new Error("There is already an active call in this chat.");
+        }
+        setStatus(`Requesting ${type === "video" ? "camera and microphone" : "microphone"} access…`);
+        session = await createCallSession({ firebase, user, contact, roomId, type, role: "caller" });
+        if (overlay.hidden || activeContact?.id !== contact.id || activeRoomId !== roomId) {
+            session.localStream.getTracks().forEach(track => track.stop());
+            session.peerConnection.close();
+            return;
+        }
+        activeCall = session;
+        setCallPanel(session);
+        listenForLocalCallCandidates(session, firebase);
+        const offer = await session.peerConnection.createOffer();
+        await session.peerConnection.setLocalDescription(offer);
+        const participants = [user.uid, contact.id].sort();
+        await firebase.setDoc(session.ref, {
+            callId: session.callId,
+            fromUid: user.uid,
+            toUid: contact.id,
+            participants,
+            type,
+            offer: { type: offer.type, sdp: offer.sdp },
+            status: "ringing",
+            createdAt: firebase.serverTimestamp()
+        });
+        session.callPublished = true;
+        subscribeToCallCandidates(session, firebase);
+        await flushLocalCallCandidates(session, firebase);
+        setStatus(`Calling ${getContactDisplayName(contact)}…`);
+    } catch (error) {
+        if (session && activeCall === session) {
+            if (session.callPublished) await endCall(session, true);
+            else finishCallLocally(session);
+        }
+        setStatus(`Could not start call: ${error.message}`, true);
+    } finally {
+        callSetupInProgress = false;
+        if (!activeCall) {
+            elements.voiceCall.disabled = !activeRoomId || activeRoomEnded;
+            elements.videoCall.disabled = !activeRoomId || activeRoomEnded;
+        }
+    }
+}
+
+async function acceptIncomingCall() {
+    const callData = incomingCall;
+    if (!callData || !activeContact || !activeRoomId || activeCall) return;
+    const contact = activeContact;
+    const roomId = activeRoomId;
+    elements.acceptCall.disabled = true;
+    elements.rejectCall.disabled = true;
+    let session;
+    try {
+        const user = await getAuthenticatedUser();
+        const firebase = await getFirebaseModules();
+        setStatus(`Requesting ${callData.type === "video" ? "camera and microphone" : "microphone"} access…`);
+        session = await createCallSession({
+            firebase,
+            user,
+            contact,
+            roomId,
+            type: callData.type,
+            role: "callee",
+            callId: callData.callId
+        });
+        if (overlay.hidden || activeContact?.id !== contact.id || activeRoomId !== roomId) {
+            session.localStream.getTracks().forEach(track => track.stop());
+            session.peerConnection.close();
+            return;
+        }
+        activeCall = session;
+        clearIncomingCall();
+        setCallPanel(session);
+        listenForLocalCallCandidates(session, firebase);
+        subscribeToCallCandidates(session, firebase);
+        await session.peerConnection.setRemoteDescription(callData.offer);
+        await flushRemoteCallCandidates(session);
+        const answer = await session.peerConnection.createAnswer();
+        await session.peerConnection.setLocalDescription(answer);
+        await firebase.updateDoc(session.ref, {
+            answer: { type: answer.type, sdp: answer.sdp },
+            status: "accepted",
+            acceptedAt: firebase.serverTimestamp()
+        });
+        session.accepted = true;
+        await flushLocalCallCandidates(session, firebase);
+        setStatus(`Joining ${getContactDisplayName(contact)}…`);
+    } catch (error) {
+        if (session && activeCall === session) {
+            if (session.accepted) await endCall(session, true);
+            else finishCallLocally(session);
+        }
+        if (!session?.accepted && !overlay.hidden && activeContact?.id === contact.id && activeRoomId === roomId) {
+            showIncomingCall(callData);
+        }
+        setStatus(`Could not accept call: ${error.message}`, true);
+    }
+}
+
+async function rejectIncomingCall() {
+    const callData = incomingCall;
+    if (!callData) return;
+    clearIncomingCall();
+    try {
+        const firebase = await getFirebaseModules();
+        await firebase.updateDoc(getRoomCallRef(firebase, activeRoomId), {
+            status: "rejected",
+            rejectedAt: firebase.serverTimestamp()
+        });
+    } catch (error) {
+        if (!overlay.hidden && incomingCall !== callData) showIncomingCall(callData);
+        setStatus(`Could not decline call: ${error.message}`, true);
+    }
+}
+
+async function endCall(session = activeCall, quietly = false) {
+    if (!session || activeCall !== session) return;
+    finishCallLocally(session, quietly ? "" : "Call ended.");
+    try {
+        await session.firebase.updateDoc(session.ref, {
+            status: "ended",
+            endedAt: session.firebase.serverTimestamp()
+        });
+    } catch (error) {
+        if (!quietly) setStatus(`Could not signal call end: ${error.message}`, true);
+        else console.error("Could not signal call end:", error);
+    }
+}
+
 function getSavedContact(contactId) {
     return readContacts().find(contact => contact.id === contactId) || null;
 }
@@ -1271,6 +1698,12 @@ function clearSelectedImage() {
 
 function closeContactChat() {
     if (!overlay || overlay.hidden) return;
+    if (activeCall) endCall(activeCall, true).catch(error => console.error("Could not end call:", error));
+    unsubscribeRoomCall?.();
+    unsubscribeRoomCall = null;
+    unsubscribeActiveRoom?.();
+    unsubscribeActiveRoom = null;
+    clearIncomingCall();
     if (unsubscribeMessages) {
         unsubscribeMessages();
         unsubscribeMessages = null;
@@ -1303,6 +1736,12 @@ function closeContactChat() {
 function endActiveRoomLocally(message) {
     activeRoomEnded = true;
     if (activeRoomId) endedRoomIds.add(activeRoomId);
+    if (activeCall) finishCallLocally(activeCall);
+    unsubscribeRoomCall?.();
+    unsubscribeRoomCall = null;
+    unsubscribeActiveRoom?.();
+    unsubscribeActiveRoom = null;
+    clearIncomingCall();
     if (unsubscribeMessages) {
         unsubscribeMessages();
         unsubscribeMessages = null;
@@ -1320,6 +1759,8 @@ function endActiveRoomLocally(message) {
     elements.send.disabled = true;
     elements.endRoom.disabled = false;
     elements.endRoom.textContent = "Restart Room";
+    elements.voiceCall.disabled = true;
+    elements.videoCall.disabled = true;
     setStatus(`${message} Use Restart Room to continue this chat.`);
 }
 
@@ -1345,6 +1786,7 @@ async function endActiveChatRoom() {
         }
         const firebase = await getFirebaseModules();
         if (activeRoomId !== roomId) return;
+        if (activeCall) await endCall(activeCall, true);
         await endChatRoom(firebase, user.uid, contact.id);
         if (activeRoomId === roomId) {
             endActiveRoomLocally("This chat room has been ended.");
@@ -1488,6 +1930,12 @@ function getValidDisplayName(name) {
 }
 
 async function selectContact(contact, inviteOverride = null) {
+    if (activeCall) endCall(activeCall, true).catch(error => console.error("Could not end call:", error));
+    unsubscribeRoomCall?.();
+    unsubscribeRoomCall = null;
+    unsubscribeActiveRoom?.();
+    unsubscribeActiveRoom = null;
+    clearIncomingCall();
     if (unsubscribeMessages) {
         unsubscribeMessages();
         unsubscribeMessages = null;
@@ -1514,6 +1962,8 @@ async function selectContact(contact, inviteOverride = null) {
     elements.imageInput.disabled = true;
     elements.imageButton.disabled = true;
     elements.send.disabled = true;
+    elements.voiceCall.disabled = true;
+    elements.videoCall.disabled = true;
     renderContacts();
     updateLocationShareButton();
     setStatus("Establishing encrypted connection…");
@@ -1555,6 +2005,20 @@ async function selectContact(contact, inviteOverride = null) {
         elements.imageButton.disabled = false;
         elements.send.disabled = false;
         elements.endRoom.disabled = false;
+        elements.voiceCall.disabled = false;
+        elements.videoCall.disabled = false;
+        unsubscribeActiveRoom = firebase.onSnapshot(
+            firebase.doc(firebase.db, "vaii_rooms", roomId),
+            snapshot => {
+                if (activeRoomId !== roomId || !snapshot.exists() || !snapshot.data().endedAt) return;
+                if (activeCall) finishCallLocally(activeCall);
+                endActiveRoomLocally("This chat room has ended.");
+            },
+            error => {
+                if (activeRoomId === roomId) setStatus(`Could not monitor chat room state: ${error.message}`, true);
+            }
+        );
+        subscribeToRoomCall(firebase, user, contact, roomId);
         const messagesQuery = firebase.query(
             firebase.collection(firebase.db, "vaii_rooms", roomId, "messages"),
             firebase.orderBy("createdAt", "asc"),
@@ -1693,6 +2157,8 @@ async function sendMessage() {
         return;
     }
     elements.send.disabled = true;
+    elements.voiceCall.disabled = true;
+    elements.videoCall.disabled = true;
     elements.imageInput.disabled = true;
     elements.imageButton.disabled = true;
     setStatus(image ? "Sending image…" : "Sending…");
@@ -1794,13 +2260,30 @@ function createChatOverlay() {
         .vaii-chat-main { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
         .vaii-chat-header {
             min-height: 76px; padding: 15px 22px; border-bottom: 1px solid #30363d;
-            display: flex; align-items: center; justify-content: space-between; gap: 16px;
+            display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
         }
         .vaii-chat-contact-heading { min-width: 0; }
         .vaii-chat-contact-heading strong { display: block; color: #f0f6fc; font-size: 16px; }
         .vaii-chat-contact-heading span { color: #8b949e; overflow-wrap: anywhere; font-size: 12px; }
         .vaii-chat-close { font-size: 21px; line-height: 1; padding: 8px 11px; }
         .vaii-chat-end-room { color: #ff7b72 !important; }
+        .vaii-chat-call-actions, .vaii-chat-call-panel, .vaii-chat-incoming {
+            display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+        }
+        .vaii-chat-call-panel {
+            justify-content: center; flex-wrap: wrap; padding: 10px 20px;
+            border-bottom: 1px solid #30363d; background: #101820;
+        }
+        .vaii-chat-call-panel video {
+            width: min(38vw, 320px); max-height: 220px; background: #000; border-radius: 8px;
+        }
+        .vaii-chat-call-panel video[hidden], .vaii-chat-call-panel audio[hidden] { display: none; }
+        .vaii-chat-call-panel[hidden], .vaii-chat-incoming[hidden] { display: none; }
+        .vaii-chat-incoming {
+            justify-content: space-between; padding: 8px 20px; color: #f0f6fc;
+            background: #172a1e; border-bottom: 1px solid #245b37;
+        }
+        .vaii-chat-call-actions button:disabled { opacity: .55; cursor: not-allowed; }
         .vaii-chat-status { padding: 7px 22px 0; color: #8b949e; font-size: 12px; min-height: 24px; }
         .vaii-chat-status[data-error="true"] { color: #ff7b72; }
         .vaii-chat-encryption-notice {
@@ -1879,10 +2362,28 @@ function createChatOverlay() {
                     <span id="vaii-chat-contact-id"></span>
                 </div>
                 <button class="vaii-chat-button" id="vaii-chat-stop-location-share" type="button" hidden>Stop sharing location</button>
+                <div class="vaii-chat-call-actions" aria-label="Call actions">
+                    <button class="vaii-chat-button" id="vaii-chat-voice-call" type="button" disabled>Voice call</button>
+                    <button class="vaii-chat-button" id="vaii-chat-video-call" type="button" disabled>Video call</button>
+                    <button class="vaii-chat-button vaii-chat-end-room" id="vaii-chat-hangup-call" type="button" disabled>Hang up</button>
+                </div>
                 <button class="vaii-chat-button vaii-chat-end-room" id="vaii-chat-end-room" type="button" disabled>End Room</button>
                 <button class="vaii-chat-button vaii-chat-close" id="vaii-chat-close" type="button" aria-label="Close chat">✕</button>
             </header>
             <div class="vaii-chat-status" id="vaii-chat-status" role="status" aria-live="polite"></div>
+            <div class="vaii-chat-incoming" id="vaii-chat-incoming" hidden>
+                <span id="vaii-chat-incoming-label"></span>
+                <div>
+                    <button class="vaii-chat-button" id="vaii-chat-accept-call" type="button" disabled>Accept</button>
+                    <button class="vaii-chat-button vaii-chat-end-room" id="vaii-chat-reject-call" type="button" disabled>Decline</button>
+                </div>
+            </div>
+            <section class="vaii-chat-call-panel" id="vaii-chat-call-panel" aria-label="Active call" hidden>
+                <strong id="vaii-chat-call-label"></strong>
+                <video id="vaii-chat-local-video" autoplay muted playsinline aria-label="Your camera"></video>
+                <video id="vaii-chat-remote-video" autoplay playsinline aria-label="Contact camera"></video>
+                <audio id="vaii-chat-call-audio" autoplay></audio>
+            </section>
             <div class="vaii-chat-encryption-notice" id="vaii-chat-encryption-notice" hidden>
                 🔒 Messages in this chat are end-to-end encrypted. Only participants with this invite key can read them.
             </div>
@@ -1920,6 +2421,18 @@ function createChatOverlay() {
         composer: overlay.querySelector("#vaii-chat-message-input"),
         send: overlay.querySelector("#vaii-chat-send"),
         endRoom: overlay.querySelector("#vaii-chat-end-room"),
+        voiceCall: overlay.querySelector("#vaii-chat-voice-call"),
+        videoCall: overlay.querySelector("#vaii-chat-video-call"),
+        hangupCall: overlay.querySelector("#vaii-chat-hangup-call"),
+        incomingCall: overlay.querySelector("#vaii-chat-incoming"),
+        incomingCallLabel: overlay.querySelector("#vaii-chat-incoming-label"),
+        acceptCall: overlay.querySelector("#vaii-chat-accept-call"),
+        rejectCall: overlay.querySelector("#vaii-chat-reject-call"),
+        callPanel: overlay.querySelector("#vaii-chat-call-panel"),
+        callLabel: overlay.querySelector("#vaii-chat-call-label"),
+        localVideo: overlay.querySelector("#vaii-chat-local-video"),
+        remoteVideo: overlay.querySelector("#vaii-chat-remote-video"),
+        callAudio: overlay.querySelector("#vaii-chat-call-audio"),
         stopLocationShare: overlay.querySelector("#vaii-chat-stop-location-share"),
         close: overlay.querySelector("#vaii-chat-close")
     };
@@ -2032,6 +2545,11 @@ function createChatOverlay() {
         }
     });
     elements.endRoom.addEventListener("click", endActiveChatRoom);
+    elements.voiceCall.addEventListener("click", () => startCall("voice"));
+    elements.videoCall.addEventListener("click", () => startCall("video"));
+    elements.hangupCall.addEventListener("click", () => endCall());
+    elements.acceptCall.addEventListener("click", acceptIncomingCall);
+    elements.rejectCall.addEventListener("click", rejectIncomingCall);
     elements.stopLocationShare.addEventListener("click", async () => {
         const contactId = activeContact?.id;
         if (!contactId) return;
@@ -2081,6 +2599,8 @@ export function openContactChat(contactId = "", contactName = "", inviteMaterial
     elements.imageButton.disabled = true;
     elements.send.disabled = true;
     elements.endRoom.disabled = true;
+    elements.voiceCall.disabled = true;
+    elements.videoCall.disabled = true;
     elements.add.disabled = true;
     setStatus("Authenticating…");
     elements.addInput.focus();

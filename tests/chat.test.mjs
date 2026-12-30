@@ -23,6 +23,7 @@ const {
     getAuthenticatedUser,
     getContactDisplayName,
     hasExpectedRoomParticipants,
+    isValidRoomCallData,
     mergeDiscoveredRoomContacts,
     mergeMessageDisplayName,
     normalizeChatUserId,
@@ -78,6 +79,25 @@ test("room participant validation requires exactly the two distinct UIDs", () =>
     assert.equal(hasExpectedRoomParticipants(["uid-a", "uid-a"], "uid-a", "uid-b"), false);
     assert.equal(hasExpectedRoomParticipants(["uid-a", "uid-b", "uid-c"], "uid-a", "uid-b"), false);
     assert.equal(hasExpectedRoomParticipants(["uid-a"], "uid-a", "uid-b"), false);
+});
+
+test("call signaling accepts only bounded offers and answers for the room's two participants", () => {
+    const ringingCall = {
+        callId: inviteId,
+        fromUid: "uid-a",
+        toUid: "uid-b",
+        participants: ["uid-a", "uid-b"],
+        type: "video",
+        offer: { type: "offer", sdp: "v=0" },
+        status: "ringing"
+    };
+    assert.equal(isValidRoomCallData(ringingCall, "uid-a", "uid-b"), true);
+    assert.equal(isValidRoomCallData(ringingCall, "uid-b", "uid-a"), true);
+    assert.equal(isValidRoomCallData({ ...ringingCall, toUid: "uid-c" }, "uid-a", "uid-b"), false);
+    assert.equal(isValidRoomCallData({ ...ringingCall, offer: { type: "answer", sdp: "v=0" } }, "uid-a", "uid-b"), false);
+    assert.equal(isValidRoomCallData({ ...ringingCall, status: "accepted", answer: { type: "answer", sdp: "v=0" } }, "uid-a", "uid-b"), true);
+    assert.equal(isValidRoomCallData({ ...ringingCall, status: "accepted" }, "uid-a", "uid-b"), false);
+    assert.equal(isValidRoomCallData({ ...ringingCall, offer: { type: "offer", sdp: "x".repeat(200001) } }, "uid-a", "uid-b"), false);
 });
 
 test("a single invite link lets the recipient create the shared room and the inviter discover them", () => {

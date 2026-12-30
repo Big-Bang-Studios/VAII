@@ -75,6 +75,139 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      match /calls/{callId} {
+        function roomParticipants() {
+          return get(/databases/$(database)/documents/vaii_rooms/$(roomId)).data.participants;
+        }
+
+        function roomIsActive() {
+          return !get(/databases/$(database)/documents/vaii_rooms/$(roomId)).data.keys().hasAny(['endedAt']);
+        }
+
+        function validCallStart() {
+          return callId == 'active'
+            && request.resource.data.keys().hasOnly([
+              'callId', 'fromUid', 'toUid', 'participants', 'type',
+              'offer', 'status', 'createdAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'callId', 'fromUid', 'toUid', 'participants', 'type',
+              'offer', 'status', 'createdAt'
+            ])
+            && request.resource.data.callId.matches('^[A-Za-z0-9_-]{22}$')
+            && request.resource.data.fromUid == request.auth.uid
+            && request.resource.data.toUid is string
+            && request.resource.data.toUid != request.auth.uid
+            && request.resource.data.fromUid in roomParticipants()
+            && request.resource.data.toUid in roomParticipants()
+            && request.resource.data.participants == roomParticipants()
+            && request.resource.data.type in ['voice', 'video']
+            && request.resource.data.offer is map
+            && request.resource.data.offer.keys().hasOnly(['type', 'sdp'])
+            && request.resource.data.offer.keys().hasAll(['type', 'sdp'])
+            && request.resource.data.offer.type == 'offer'
+            && request.resource.data.offer.sdp is string
+            && request.resource.data.offer.sdp.size() > 0
+            && request.resource.data.offer.sdp.size() <= 200000
+            && request.resource.data.status == 'ringing'
+            && request.resource.data.createdAt == request.time;
+        }
+
+        allow read: if request.auth != null
+          && callId == 'active'
+          && roomIsActive()
+          && request.auth.uid in roomParticipants();
+
+        allow create: if request.auth != null
+          && callId == 'active'
+          && roomIsActive()
+          && validCallStart();
+
+        allow update: if request.auth != null
+          && roomIsActive()
+          && (
+            (
+              resource.data.status in ['ended', 'rejected']
+              && request.auth.uid == request.resource.data.fromUid
+              && validCallStart()
+            )
+            || (
+              resource.data.status == 'ringing'
+              && request.auth.uid == resource.data.toUid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'answer', 'acceptedAt'
+              ])
+              && request.resource.data.status == 'accepted'
+              && request.resource.data.answer is map
+              && request.resource.data.answer.keys().hasOnly(['type', 'sdp'])
+              && request.resource.data.answer.keys().hasAll(['type', 'sdp'])
+              && request.resource.data.answer.type == 'answer'
+              && request.resource.data.answer.sdp is string
+              && request.resource.data.answer.sdp.size() > 0
+              && request.resource.data.answer.sdp.size() <= 200000
+              && request.resource.data.acceptedAt == request.time
+            )
+            || (
+              resource.data.status == 'ringing'
+              && request.auth.uid == resource.data.toUid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'rejectedAt'
+              ])
+              && request.resource.data.status == 'rejected'
+              && request.resource.data.rejectedAt == request.time
+            )
+            || (
+              resource.data.status in ['ringing', 'accepted']
+              && request.auth.uid in resource.data.participants
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'endedAt'
+              ])
+              && request.resource.data.status == 'ended'
+              && request.resource.data.endedAt == request.time
+            )
+          );
+
+        allow delete: if false;
+
+        match /sessions/{sessionId}/candidates/{candidateId} {
+          function callData() {
+            return get(/databases/$(database)/documents/vaii_rooms/$(roomId)/calls/active).data;
+          }
+
+          allow read: if request.auth != null
+            && roomIsActive()
+            && request.auth.uid in roomParticipants()
+            && sessionId == callData().callId
+            && callData().status in ['ringing', 'accepted'];
+
+          allow create: if request.auth != null
+            && roomIsActive()
+            && sessionId == callData().callId
+            && callData().status in ['ringing', 'accepted']
+            && request.auth.uid in callData().participants
+            && request.resource.data.keys().hasOnly([
+              'uid', 'callId', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'uid', 'callId', 'candidate', 'createdAt'
+            ])
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.callId == callData().callId
+            && request.resource.data.candidate is string
+            && request.resource.data.candidate.size() > 0
+            && request.resource.data.candidate.size() <= 10000
+            && (!request.resource.data.keys().hasAny(['sdpMid'])
+              || request.resource.data.sdpMid == null
+              || (request.resource.data.sdpMid is string && request.resource.data.sdpMid.size() <= 256))
+            && (!request.resource.data.keys().hasAny(['sdpMLineIndex'])
+              || request.resource.data.sdpMLineIndex == null
+              || request.resource.data.sdpMLineIndex is int)
+            && request.resource.data.createdAt == request.time;
+
+          allow update, delete: if false;
+        }
+      }
+
       match /locationShares/{ownerUid} {
         function roomParticipants() {
           return get(/databases/$(database)/documents/vaii_rooms/$(roomId)).data.participants;
