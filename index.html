@@ -1305,7 +1305,12 @@
                 ["Assistant:", "Asistente:"],
                 ["Hello! How can I help you today? System initialized.", "¡Hola! ¿Cómo puedo ayudarte hoy? Sistema inicializado."],
                 ["Welcome to VAII Native! Enter a search query, app routing command, calculation sequence, weather location, translation phrase, crypto ticker, map request, or art prompt to begin...", "¡Bienvenido a VAII Nativo! Escribe una búsqueda, comando, cálculo, clima, traducción, cripto, mapa o prompt de arte para comenzar..."],
-                ["I have provided the most relevant text of each information source related to", "He proporcionado el texto más relevante de cada fuente de información relacionada con"]
+                ["I have provided the most relevant text of each information source related to", "He proporcionado el texto más relevante de cada fuente de información relacionada con"],
+                ["This might also be relevant:", "Esto también podría ser relevante:"],
+                ["This might be relevant:", "Esto podría ser relevante:"],
+                ["This might be relevant", "Esto podría ser relevante"],
+                ["Hacker News Discussions", "Discusiones de Hacker News"],
+                ["Community Posts", "Publicaciones de la comunidad"]
             ];
 
             function translateOutputBox() {
@@ -1319,6 +1324,9 @@
                     let text = node.nodeValue;
                     for (const [en, es] of DYNAMIC_PHRASES_ES) {
                         if (text.includes(en)) text = text.replaceAll(en, es);
+                    }
+                    if (/Watch\s+(.+?)\s+on YouTube/i.test(text)) {
+                        text = text.replace(/Watch\s+(.+?)\s+on YouTube/gi, "Ver $1 en YouTube");
                     }
                     if (text !== node.nodeValue) node.nodeValue = text;
                 }
