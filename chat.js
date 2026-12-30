@@ -2327,10 +2327,13 @@ async function sendMessage() {
     } catch (error) {
         setStatus(`Could not send message: ${error.message}`, true);
     } finally {
-        const chatUnavailable = !activeContact || activeRoomKeyContactId !== activeContact.id;
+        const chatUnavailable = !activeContact || activeRoomKeyContactId !== activeContact.id || activeRoomEnded;
         elements.send.disabled = chatUnavailable;
         elements.imageInput.disabled = chatUnavailable;
         elements.imageButton.disabled = chatUnavailable;
+        const callsLocked = chatUnavailable || !activeRoomId || Boolean(activeCall) || Boolean(incomingCall) || callSetupInProgress;
+        elements.voiceCall.disabled = callsLocked;
+        elements.videoCall.disabled = callsLocked;
     }
 }
 
