@@ -338,8 +338,32 @@ test("city labels fall back to the direct provider if VAII's proxy is unavailabl
         };
     });
 
-    assert.equal(requestedUrls.length, 2);
-    assert.equal(new URL(requestedUrls[1]).hostname, "photon.komoot.io");
+    assert.equal(requestedUrls.length, 3);
+    assert.equal(new URL(requestedUrls[2]).hostname, "photon.komoot.io");
+    assert.deepEqual(cities, []);
+});
+
+test("city labels retry the VAII proxy after a transient server error", async () => {
+    let proxyAttempts = 0;
+    const cities = await searchCitiesInBounds({
+        west: -74.1,
+        south: 40.5,
+        east: -73.7,
+        north: 40.9
+    }, async url => {
+        assert.equal(typeof url, "string");
+        assert.match(url, /^\/api\/proxy\?/);
+        proxyAttempts++;
+        if (proxyAttempts === 1) return { ok: false, status: 503 };
+        return {
+            ok: true,
+            async json() {
+                return { features: [] };
+            }
+        };
+    });
+
+    assert.equal(proxyAttempts, 2);
     assert.deepEqual(cities, []);
 });
 

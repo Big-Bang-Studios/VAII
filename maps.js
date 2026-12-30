@@ -190,16 +190,26 @@ async function fetchMapsJson(url, fetchImpl = fetch, serviceName = "Location ser
     const errors = [];
 
     for (const request of requests) {
-        try {
-            const response = await fetchImpl(request.url);
-            if (!response.ok) {
-                const source = request.source === "proxy" ? "VAII proxy" : serviceName;
-                throw new Error(`${source} returned ${response.status}.`);
+        const attempts = proxyFirst && request.source === "proxy" ? 2 : 1;
+        let lastError;
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            try {
+                const response = await fetchImpl(request.url);
+                if (!response.ok) {
+                    const source = request.source === "proxy" ? "VAII proxy" : serviceName;
+                    lastError = `${source} returned ${response.status}.`;
+                    if (response.status < 500) break;
+                } else {
+                    return await response.json();
+                }
+            } catch (error) {
+                lastError = error instanceof Error ? error.message : String(error);
             }
-            return await response.json();
-        } catch (error) {
-            errors.push(error instanceof Error ? error.message : String(error));
+            if (attempt + 1 < attempts) {
+                await new Promise(resolve => setTimeout(resolve, 500));
+            }
         }
+        errors.push(lastError);
     }
 
     const [firstError, secondError] = errors;
