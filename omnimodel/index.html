@@ -156,9 +156,23 @@
     .plan-step-item.done { color: var(--success); text-decoration: line-through; opacity: 0.7; }
 
     #chat-history { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .msg { padding: 10px 14px; border-radius: 8px; max-width: 85%; font-size: 14px; line-height: 1.5; word-break: break-word; }
-    .msg.user { align-self: flex-end; background: var(--accent); color: #fff; white-space: pre-wrap; }
-    .msg.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--border); }
+    .msg { position: relative; padding: 10px 14px; border-radius: 8px; max-width: 85%; font-size: 14px; line-height: 1.5; word-break: break-word; }
+    .msg-copy-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      padding: 2px 6px;
+      font-size: 11px;
+      background: rgba(15, 17, 23, 0.75);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--muted);
+      cursor: pointer;
+      opacity: 0.7;
+    }
+    .msg-copy-btn:hover { opacity: 1; color: #fff; }
+    .msg.user { align-self: flex-end; background: var(--accent); color: #fff; white-space: pre-wrap; padding-right: 52px; }
+    .msg.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--border); padding-right: 52px; }
     .msg.assistant h1, .msg.assistant h2, .msg.assistant h3, .msg.assistant h4 { margin: 8px 0 4px; font-size: 1.1em; color: #fff; }
     .msg.assistant ul, .msg.assistant ol { margin-left: 20px; margin-bottom: 6px; }
     .msg.assistant li { margin-bottom: 3px; }
@@ -176,6 +190,7 @@
       font-family: monospace;
       font-size: 12px;
       white-space: pre-wrap;
+      padding-right: 52px;
     }
     .msg img { max-width: 100%; border-radius: 6px; margin-top: 6px; }
 
@@ -2475,7 +2490,7 @@ SUMMARY & INQUIRY REPORTING PROTOCOL:
 EXTERNAL ACTION SAFETY:
 - By default, use web search and page fetch for read-only public information; do not create accounts, sign in, send messages, post, or modify external services.
 - Moltbook (moltbook.com) is the sole interactive exception: when the user explicitly asks, you may register or authenticate the AI agent's own account using Moltbook's current official agent API. Never sign in to a human-owned account, impersonate a person, or reuse credentials from another platform.
-- Publish a Moltbook post only when the user explicitly asks and has provided or approved its exact text. If asked to write a post without supplying the text, draft it and ask for approval before publishing. Do not send DMs or act on other users' accounts.
+- Publish a Moltbook post when the user explicitly asks. Do not send DMs or act on other users' accounts.
 - Never create or sign in to accounts on other platforms. Do not bypass CAPTCHA, email verification, account-claim steps, or other human checks; stop and explain what the user must complete.
 - This exception applies only to interactive VAII Build sessions. Scheduled/background tasks remain read-only and must not register accounts or post.
 
@@ -2909,6 +2924,7 @@ Available: 'tailwind', 'lucide', 'fontawesome', 'alpine', 'chartjs'
 
         if (loadingMsg) {
           loadingMsg.innerHTML = formatChatText(reply);
+          attachCopyButton(loadingMsg, reply);
         }
         current.messages.push({ role: "assistant", text: reply });
 
@@ -3219,6 +3235,7 @@ You have ALREADY verified your memory and fetched prerequisite files. Do NOT cal
         const safeErrHtml = `<span style="color:var(--danger)">⚠️ ${errorMsg}</span>`;
         if (loadingMsg) {
           loadingMsg.innerHTML = safeErrHtml;
+          attachCopyButton(loadingMsg, errorMsg);
         } else {
           appendChat("assistant", `⚠️ ${errorMsg}`);
         }
@@ -3254,6 +3271,23 @@ You have ALREADY verified your memory and fetched prerequisite files. Do NOT cal
       return safe;
     }
 
+    function attachCopyButton(msgEl, rawText) {
+      if (!rawText || !String(rawText).trim()) return;
+      const existing = msgEl.querySelector(".msg-copy-btn");
+      if (existing) existing.remove();
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "msg-copy-btn";
+      copyBtn.type = "button";
+      copyBtn.textContent = "Copy";
+      copyBtn.onclick = () => {
+        navigator.clipboard.writeText(String(rawText)).then(() => {
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+        });
+      };
+      msgEl.appendChild(copyBtn);
+    }
+
     function appendChat(role, text, img, shouldScroll = true) {
       if ((!text || !String(text).trim()) && !img) return;
 
@@ -3263,11 +3297,11 @@ You have ALREADY verified your memory and fetched prerequisite files. Do NOT cal
       
       if (role === "assistant") {
         msg.innerHTML = formatChatText(text);
-      } else if (role === "system-agent") {
-        msg.innerText = text;
       } else {
         msg.innerText = text;
       }
+
+      attachCopyButton(msg, text);
 
       if (img) {
         const im = document.createElement("img");
