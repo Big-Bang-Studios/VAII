@@ -122,6 +122,15 @@
             flex-shrink: 0;
         }
 
+        @media (min-width: 480px) {
+            .app-container {
+                max-width: 560px;
+            }
+            .widget-header {
+                grid-template-columns: repeat(6, minmax(0, 1fr));
+            }
+        }
+
         .nav-hub-btn {
             min-width: 0;
             display: flex;
