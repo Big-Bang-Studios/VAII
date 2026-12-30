@@ -45,6 +45,7 @@ let unsubscribeCallCandidates = null;
 let activeCall = null;
 let incomingCall = null;
 let callSetupInProgress = false;
+let currentFacingMode = "user";
 let messageNotificationUnsubscribers = new Map();
 let onChatNotification = () => {};
 let returnFocusToTerminal = false;
@@ -807,6 +808,8 @@ function setCallPanel(session) {
     elements.callLabel.textContent = `${session.type === "video" ? "Video" : "Voice"} call`;
     elements.localVideo.hidden = session.type !== "video";
     elements.remoteVideo.hidden = session.type !== "video";
+    elements.flipCamera.hidden = session.type !== "video";
+    elements.flipCamera.disabled = session.type !== "video";
     elements.callAudio.hidden = session.type === "video";
     elements.callAudio.muted = session.type === "video";
     elements.remoteVideo.muted = session.type !== "video";
@@ -818,9 +821,45 @@ function setCallPanel(session) {
     elements.hangupCall.disabled = false;
 }
 
+async function flipCamera() {
+    if (!activeCall || activeCall.type !== "video") return;
+    const session = activeCall;
+    const nextMode = currentFacingMode === "user" ? "environment" : "user";
+    elements.flipCamera.disabled = true;
+    try {
+        const newStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { exact: nextMode } }
+        });
+        if (activeCall !== session) {
+            newStream.getTracks().forEach(track => track.stop());
+            return;
+        }
+        const newVideoTrack = newStream.getVideoTracks()[0];
+        const videoSender = session.peerConnection
+            .getSenders()
+            .find(sender => sender.track?.kind === "video");
+        if (videoSender) await videoSender.replaceTrack(newVideoTrack);
+
+        session.localStream.getVideoTracks().forEach(track => {
+            track.stop();
+            session.localStream.removeTrack(track);
+        });
+        session.localStream.addTrack(newVideoTrack);
+        elements.localVideo.srcObject = session.localStream;
+        currentFacingMode = nextMode;
+    } catch (error) {
+        setStatus(`Could not switch camera: ${error.message}`, true);
+    } finally {
+        if (activeCall === session) {
+            elements.flipCamera.disabled = false;
+        }
+    }
+}
+
 function finishCallLocally(session, message = "") {
     if (activeCall !== session) return;
     activeCall = null;
+    currentFacingMode = "user";
     unsubscribeCallCandidates?.();
     unsubscribeCallCandidates = null;
     session.peerConnection.onicecandidate = null;
@@ -831,6 +870,8 @@ function finishCallLocally(session, message = "") {
     elements.localVideo.srcObject = null;
     elements.remoteVideo.srcObject = null;
     elements.callAudio.srcObject = null;
+    elements.flipCamera.hidden = true;
+    elements.flipCamera.disabled = true;
     elements.callPanel.hidden = true;
     elements.voiceCall.disabled = !activeRoomId || activeRoomEnded;
     elements.videoCall.disabled = !activeRoomId || activeRoomEnded;
@@ -911,7 +952,7 @@ async function createCallSession({ firebase, user, contact, roomId, type, role, 
     }
     const localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: type === "video"
+        video: type === "video" ? { facingMode: currentFacingMode } : false
     });
     let peerConnection;
     try {
@@ -2277,7 +2318,7 @@ function createChatOverlay() {
         .vaii-chat-call-panel video {
             width: min(38vw, 320px); max-height: 220px; background: #000; border-radius: 8px;
         }
-        .vaii-chat-call-panel video[hidden], .vaii-chat-call-panel audio[hidden] { display: none; }
+        .vaii-chat-call-panel video[hidden], .vaii-chat-call-panel audio[hidden], .vaii-chat-call-panel button[hidden] { display: none; }
         .vaii-chat-call-panel[hidden], .vaii-chat-incoming[hidden] { display: none; }
         .vaii-chat-incoming {
             justify-content: space-between; padding: 8px 20px; color: #f0f6fc;
@@ -2380,6 +2421,7 @@ function createChatOverlay() {
             </div>
             <section class="vaii-chat-call-panel" id="vaii-chat-call-panel" aria-label="Active call" hidden>
                 <strong id="vaii-chat-call-label"></strong>
+                <button class="vaii-chat-button" id="vaii-chat-flip-camera" type="button" hidden disabled>Flip Camera</button>
                 <video id="vaii-chat-local-video" autoplay muted playsinline aria-label="Your camera"></video>
                 <video id="vaii-chat-remote-video" autoplay playsinline aria-label="Contact camera"></video>
                 <audio id="vaii-chat-call-audio" autoplay></audio>
@@ -2424,6 +2466,7 @@ function createChatOverlay() {
         voiceCall: overlay.querySelector("#vaii-chat-voice-call"),
         videoCall: overlay.querySelector("#vaii-chat-video-call"),
         hangupCall: overlay.querySelector("#vaii-chat-hangup-call"),
+        flipCamera: overlay.querySelector("#vaii-chat-flip-camera"),
         incomingCall: overlay.querySelector("#vaii-chat-incoming"),
         incomingCallLabel: overlay.querySelector("#vaii-chat-incoming-label"),
         acceptCall: overlay.querySelector("#vaii-chat-accept-call"),
@@ -2547,6 +2590,7 @@ function createChatOverlay() {
     elements.endRoom.addEventListener("click", endActiveChatRoom);
     elements.voiceCall.addEventListener("click", () => startCall("voice"));
     elements.videoCall.addEventListener("click", () => startCall("video"));
+    elements.flipCamera.addEventListener("click", flipCamera);
     elements.hangupCall.addEventListener("click", () => endCall());
     elements.acceptCall.addEventListener("click", acceptIncomingCall);
     elements.rejectCall.addEventListener("click", rejectIncomingCall);
