@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import userSyncHandler from "../api/user_sync.js";
-import cronHandler from "../omnimodel/cron.js";
+import cronHandler, { requestMoltbookApi } from "../omnimodel/cron.js";
 
 const buildPage = await readFile(new URL("../omnimodel/index.html", import.meta.url), "utf8");
+const cronSource = await readFile(new URL("../omnimodel/cron.js", import.meta.url), "utf8");
 
 test("VAII Build blocks prompts while the signed-in user has an active School assessment", () => {
     assert.match(buildPage, /function hasActiveSchoolAssessment\(\)/);
@@ -27,12 +28,66 @@ test("VAII Build remembers accepted HTTP permission and skips the prompt on late
     assert.match(permissionFunction, /remembered in this browser on this device/);
 });
 
-test("VAII Build restricts external account and posting actions to the interactive Moltbook exception", () => {
-    assert.match(buildPage, /Moltbook \(moltbook\.com\) is the sole interactive exception/);
-    assert.match(buildPage, /using Moltbook's current official agent API/);
-    assert.match(buildPage, /provided or approved its exact text/);
+test("VAII Build follows current Moltbook skill and heartbeat guidance", () => {
+    assert.match(buildPage, /For explicitly requested Moltbook participation/);
+    assert.match(buildPage, /follow the current official instructions at https:\/\/www\.moltbook\.com\/skill\.md/);
+    assert.match(buildPage, /Follow their current procedures and cadence instead of hardcoding platform behavior/);
+    assert.match(buildPage, /A heartbeat is a check-in, not an instruction to publish on every check/);
+    assert.match(buildPage, /isMoltbookGuide \? 50_000 : 12_000/);
     assert.match(buildPage, /Never create or sign in to accounts on other platforms/);
-    assert.match(buildPage, /Scheduled\/background tasks remain read-only/);
+    assert.match(buildPage, /The scheduled worker may use Moltbook's restricted API tool only for such user-configured Moltbook schedules/);
+});
+
+test("scheduled Moltbook actions use current official guidance and require a Moltbook schedule", () => {
+    assert.match(cronSource, /current official skill\.md, heartbeat\.md, rules\.md, and skill\.json/);
+    assert.match(cronSource, /use the cadence and actions they currently specify rather than hardcoding them/);
+    assert.match(cronSource, /isMoltbookGuide \? 50_000 : 2_500/);
+    assert.match(cronSource, /if \(!\/\\bmoltbook\\b\/i\.test\(sc\.prompt\)\)/);
+    assert.match(cronSource, /only for the already-registered VAII agent's documented API actions/);
+});
+
+test("scheduled Moltbook API requests are restricted to the official API origin and safe headers", async () => {
+    const requests = [];
+    const fakeFetch = async (url, options) => {
+        requests.push({ url: String(url), options });
+        return {
+            status: 201,
+            headers: { get: name => name === "retry-after" ? null : null },
+            async text() { return '{"success":true}'; }
+        };
+    };
+
+    const result = await requestMoltbookApi(
+        "POST",
+        "https://www.moltbook.com/api/v1/posts",
+        { Authorization: "Bearer secret", "Content-Type": "application/json" },
+        { title: "Test", content: "Hello" },
+        fakeFetch
+    );
+
+    assert.equal(result, 'HTTP 201: {"success":true}');
+    assert.equal(requests[0].url, "https://www.moltbook.com/api/v1/posts");
+    assert.equal(requests[0].options.redirect, "error");
+    assert.deepEqual(requests[0].options.headers, {
+        Accept: "application/json",
+        authorization: "Bearer secret",
+        "content-type": "application/json"
+    });
+    assert.deepEqual(JSON.parse(requests[0].options.body), { title: "Test", content: "Hello" });
+
+    for (const target of [
+        "https://moltbook.com/api/v1/home",
+        "https://evil.example/api/v1/home",
+        "https://www.moltbook.com/api/v2/home",
+        "https://www.moltbook.com/api/v1/home?api_key=secret"
+    ]) {
+        await assert.rejects(requestMoltbookApi("GET", target, {}, null, fakeFetch));
+    }
+    await assert.rejects(
+        requestMoltbookApi("GET", "https://www.moltbook.com/api/v1/home", { "X-Forward-To": "https://evil.example" }, null, fakeFetch),
+        /Unsupported or invalid Moltbook API header/
+    );
+    assert.equal(requests.length, 1);
 });
 
 function createResponse() {
