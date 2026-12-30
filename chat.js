@@ -2453,18 +2453,35 @@ function createChatOverlay() {
         .vaii-chat-composer #vaii-chat-message-input { min-width: 0; flex: 1; }
         @media (max-width: 680px) {
             .vaii-chat-sidebar { width: 40%; min-width: 145px; padding: 12px; gap: 14px; }
-            .vaii-chat-main { min-width: 0; }
-            .vaii-chat-header { padding: 12px; }
-            .vaii-chat-status { padding-left: 12px; }
-            .vaii-chat-encryption-notice { margin: 8px 12px 0; padding: 7px 9px; }
-            .vaii-chat-messages { padding: 12px; }
-            .vaii-chat-composer { padding: 10px 12px 12px; }
+            .vaii-chat-main { min-width: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+            .vaii-chat-header { padding: 8px 10px; min-height: auto; gap: 6px; }
+            .vaii-chat-header .vaii-chat-button { padding: 6px 8px; font-size: 12px; }
+            .vaii-chat-status { padding: 4px 10px 0; min-height: 18px; }
+            .vaii-chat-encryption-notice { margin: 6px 10px 0; padding: 6px 8px; }
+            .vaii-chat-messages { flex: 1 0 180px; padding: 10px; }
+            .vaii-chat-composer { padding: 8px 10px 10px; }
             .vaii-chat-add-row { flex-direction: column; }
             .vaii-chat-message { max-width: 100%; padding: 8px 9px; }
             .vaii-chat-message-heading strong { font-size: 11px; }
-            .vaii-chat-call-panel { padding: 8px 12px; max-height: 45vh; overflow-y: auto; }
-            .vaii-chat-videos { flex-direction: column; align-items: stretch; gap: 8px; }
-            .vaii-chat-videos video { width: 100%; max-width: 100%; max-height: 28vh; }
+            .vaii-chat-call-panel {
+                padding: 8px 10px;
+                max-height: none;
+                overflow: visible;
+                flex-shrink: 0;
+            }
+            .vaii-chat-videos {
+                display: grid;
+                grid-template-columns: 1fr;
+                gap: 8px;
+            }
+            .vaii-chat-videos video {
+                width: 100%;
+                max-width: 100%;
+                height: auto;
+                max-height: 24vh;
+                aspect-ratio: 4 / 3;
+                object-fit: cover;
+            }
         }
     `;
     document.head.append(style);
