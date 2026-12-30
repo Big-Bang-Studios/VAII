@@ -182,28 +182,31 @@ export function buildDirectionsUrl(mode, start, destination) {
     return `${service}/${coordinates}?overview=full&geometries=geojson&steps=true`;
 }
 
-async function fetchMapsJson(url, fetchImpl = fetch, serviceName = "Location service") {
-    let directError;
-    try {
-        const response = await fetchImpl(url);
-        if (!response.ok) throw new Error(`${serviceName} returned ${response.status}.`);
-        return await response.json();
-    } catch (error) {
-        directError = error;
+async function fetchMapsJson(url, fetchImpl = fetch, serviceName = "Location service", { proxyFirst = false } = {}) {
+    const proxyUrl = `/api/proxy?url=${encodeURIComponent(url.toString())}`;
+    const requests = proxyFirst
+        ? [{ url: proxyUrl, source: "proxy" }, { url, source: "direct" }]
+        : [{ url, source: "direct" }, { url: proxyUrl, source: "proxy" }];
+    const errors = [];
+
+    for (const request of requests) {
+        try {
+            const response = await fetchImpl(request.url);
+            if (!response.ok) {
+                const source = request.source === "proxy" ? "VAII proxy" : serviceName;
+                throw new Error(`${source} returned ${response.status}.`);
+            }
+            return await response.json();
+        } catch (error) {
+            errors.push(error instanceof Error ? error.message : String(error));
+        }
     }
 
-    try {
-        const proxyUrl = `/api/proxy?url=${encodeURIComponent(url.toString())}`;
-        const response = await fetchImpl(proxyUrl);
-        if (!response.ok) throw new Error(`VAII proxy returned ${response.status}.`);
-        return await response.json();
-    } catch (proxyError) {
-        const directMessage = directError instanceof Error ? directError.message : String(directError);
-        const proxyMessage = proxyError instanceof Error ? proxyError.message : String(proxyError);
-        throw new Error(
-            `${serviceName} could not be reached directly (${directMessage}) or through VAII's proxy (${proxyMessage}).`
-        );
-    }
+    const [firstError, secondError] = errors;
+    const failures = proxyFirst
+        ? `through VAII's proxy (${firstError}) or directly (${secondError})`
+        : `directly (${firstError}) or through VAII's proxy (${secondError})`;
+    throw new Error(`${serviceName} could not be reached ${failures}.`);
 }
 
 function hasValidProximity(proximity) {
@@ -545,7 +548,7 @@ export async function searchCitiesInBounds(bounds, fetchImpl = fetch) {
     url.searchParams.set("bbox", [west, south, east, north].join(","));
     url.searchParams.set("limit", "50");
     url.searchParams.set("lang", "en");
-    const data = await fetchMapsJson(url, fetchImpl, "The city label service");
+    const data = await fetchMapsJson(url, fetchImpl, "The city label service", { proxyFirst: true });
     if (!Array.isArray(data?.features)) {
         throw new Error("The city label service returned an invalid response.");
     }

@@ -244,7 +244,9 @@ test("city names are loaded as clickable OSM city and town locations inside the 
         east: -73.7,
         north: 40.9
     }, async url => {
-        requestedUrl = new URL(url);
+        const proxyUrl = new URL(url, "https://vaii.test");
+        assert.equal(proxyUrl.pathname, "/api/proxy");
+        requestedUrl = new URL(proxyUrl.searchParams.get("url"));
         return {
             ok: true,
             async json() {
@@ -314,6 +316,31 @@ test("city names are loaded as clickable OSM city and town locations inside the 
         }
     ]);
     await assert.rejects(searchCitiesInBounds({ west: -181, south: -90, east: 180, north: 90 }), /valid map view/);
+});
+
+test("city labels fall back to the direct provider if VAII's proxy is unavailable", async () => {
+    const requestedUrls = [];
+    const cities = await searchCitiesInBounds({
+        west: -74.1,
+        south: 40.5,
+        east: -73.7,
+        north: 40.9
+    }, async url => {
+        requestedUrls.push(url);
+        if (typeof url === "string" && url.startsWith("/api/proxy?")) {
+            return { ok: false, status: 502 };
+        }
+        return {
+            ok: true,
+            async json() {
+                return { features: [] };
+            }
+        };
+    });
+
+    assert.equal(requestedUrls.length, 2);
+    assert.equal(new URL(requestedUrls[1]).hostname, "photon.komoot.io");
+    assert.deepEqual(cities, []);
 });
 
 test("directions use OpenStreetMap walking and driving routers", () => {
