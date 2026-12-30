@@ -98,6 +98,7 @@
             max-height: calc(100vh - 110px);
             max-height: calc(100dvh - 110px);
             overflow-y: auto !important;
+            overflow-x: hidden !important;
             overscroll-behavior: contain;
             -webkit-overflow-scrolling: touch;
             position: relative;
@@ -113,7 +114,8 @@
         }
         
         .widget-header {
-            display: flex;
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 8px;
             width: 100%;
             margin-bottom: 14px;
@@ -121,19 +123,20 @@
         }
 
         .nav-hub-btn {
-            flex: 1;
+            min-width: 0;
             display: flex;
             align-items: center;
             justify-content: center;
-            gap: 5px;
-            padding: 9px 4px;
+            gap: 4px;
+            padding: 9px 6px;
             border-radius: 8px;
             font-weight: bold;
-            font-size: 0.75rem;
+            font-size: 0.76rem;
             cursor: pointer;
             transition: transform 0.15s ease;
             text-align: center;
             border: 1px solid transparent;
+            white-space: nowrap;
         }
 
         .omnimodel-overlay {
@@ -1029,7 +1032,7 @@
 
                     <!-- SLASH COMMAND PALETTE -->
                     <div id="command-palette">
-                        <div class="palette-item" data-cmd="/space"><span>🛰️️ /space</span><span style="color:#666; font-size:0.75rem;">Astronaut headcount</span></div>
+                        <div class="palette-item" data-cmd="/space"><span>🛰 /space</span><span style="color:#666; font-size:0.75rem;">Astronaut headcount</span></div>
                         <div class="palette-item" data-cmd="/flight "><span>✈ /flight</span><span style="color:#666; font-size:0.75rem;">ADS-B flight radar</span></div>
                         <div class="palette-item" data-cmd="/neo"><span>☄️ /neo</span><span style="color:#666; font-size:0.75rem;">Asteroid impact radar</span></div>
                         <div class="palette-item" data-cmd="/dns "><span>🌐 /dns</span><span style="color:#666; font-size:0.75rem;">DoH record resolver</span></div>
