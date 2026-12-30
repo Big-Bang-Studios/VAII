@@ -12,6 +12,21 @@ test("VAII Build blocks prompts while the signed-in user has an active School as
     assert.match(buildPage, /if \(hasActiveSchoolAssessment\(\)\)/);
 });
 
+test("VAII Build remembers accepted HTTP permission and skips the prompt on later loads", () => {
+    const permissionFunction = buildPage.match(/function requestHttpPermissionAtStartup\(\) \{[\s\S]*?\n    \}/)?.[0];
+    assert.ok(permissionFunction, "HTTP permission startup function should exist");
+    assert.ok(
+        permissionFunction.indexOf('localStorage.getItem(permissionKey) === "true"') <
+            permissionFunction.indexOf("confirm("),
+        "saved permission should be checked before asking"
+    );
+    assert.match(
+        permissionFunction,
+        /if \(httpRequestsAllowedForSession\) \{\s*localStorage\.setItem\(permissionKey, "true"\);/
+    );
+    assert.match(permissionFunction, /remembered in this browser on this device/);
+});
+
 function createResponse() {
     return {
         statusCode: 200,

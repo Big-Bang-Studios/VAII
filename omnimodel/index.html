@@ -744,9 +744,17 @@
     function requestHttpPermissionAtStartup() {
       if (httpRequestPermissionAsked) return;
       httpRequestPermissionAsked = true;
+      const permissionKey = "vaii_build_http_requests_allowed";
+      if (localStorage.getItem(permissionKey) === "true") {
+        httpRequestsAllowedForSession = true;
+        return;
+      }
       httpRequestsAllowedForSession = confirm(
-        "Allow VAII Build's agent to send HTTP requests during this session? This includes requests that can create, update, or delete remote data. Choose Cancel to keep HTTP requests disabled. No per-request prompts will appear."
+        "Allow VAII Build's agent to send HTTP requests? This includes requests that can create, update, or delete remote data. If you choose OK, this choice will be remembered in this browser on this device. Choose Cancel to keep HTTP requests disabled for this session. No per-request prompts will appear."
       );
+      if (httpRequestsAllowedForSession) {
+        localStorage.setItem(permissionKey, "true");
+      }
     }
 
     const CDN_TAGS = {
