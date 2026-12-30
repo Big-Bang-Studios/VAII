@@ -27,6 +27,14 @@ test("VAII Build remembers accepted HTTP permission and skips the prompt on late
     assert.match(permissionFunction, /remembered in this browser on this device/);
 });
 
+test("VAII Build restricts external account and posting actions to the interactive Moltbook exception", () => {
+    assert.match(buildPage, /Moltbook \(moltbook\.com\) is the sole interactive exception/);
+    assert.match(buildPage, /using Moltbook's current official agent API/);
+    assert.match(buildPage, /provided or approved its exact text/);
+    assert.match(buildPage, /Never create or sign in to accounts on other platforms/);
+    assert.match(buildPage, /Scheduled\/background tasks remain read-only/);
+});
+
 function createResponse() {
     return {
         statusCode: 200,

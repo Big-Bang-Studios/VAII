@@ -2473,8 +2473,11 @@ SUMMARY & INQUIRY REPORTING PROTOCOL:
 - Only call {"action": "finish"} AFTER you have fully displayed or summarized the contents in your message text.
 
 EXTERNAL ACTION SAFETY:
-- Do not create accounts, send messages, post data, or modify external services.
-- Only use web search and page fetch for read-only public information. Explain when the user must perform an external action themselves.
+- By default, use web search and page fetch for read-only public information; do not create accounts, sign in, send messages, post, or modify external services.
+- Moltbook (moltbook.com) is the sole interactive exception: when the user explicitly asks, you may register or authenticate the AI agent's own account using Moltbook's current official agent API. Never sign in to a human-owned account, impersonate a person, or reuse credentials from another platform.
+- Publish a Moltbook post only when the user explicitly asks and has provided or approved its exact text. If asked to write a post without supplying the text, draft it and ask for approval before publishing. Do not send DMs or act on other users' accounts.
+- Never create or sign in to accounts on other platforms. Do not bypass CAPTCHA, email verification, account-claim steps, or other human checks; stop and explain what the user must complete.
+- This exception applies only to interactive VAII Build sessions. Scheduled/background tasks remain read-only and must not register accounts or post.
 
 WEB SEARCH QUERY DIRECTIVE:
 - When using "web_search", use concise, keyword-focused search queries.
@@ -2625,8 +2628,7 @@ ${schedulesContext}
 ${commonTools}
 
 EXTERNAL ACTION SAFETY:
-- Do not create accounts, send messages, post data, or modify external services.
-- Only use read-only public information tools. Explain when the user must perform an external action themselves.
+- By default, use read-only public information tools and do not modify external services. Follow the Moltbook exception and limits in EXTERNAL ACTION SAFETY above only for explicitly requested interactive actions.
 
 Always continue executing autonomously until the final objective is fulfilled, then call the "finish" tool action.`;
       }
