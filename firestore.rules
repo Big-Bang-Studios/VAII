@@ -175,12 +175,14 @@ service cloud.firestore {
           }
 
           allow read: if request.auth != null
+            && callId == 'active'
             && roomIsActive()
             && request.auth.uid in roomParticipants()
             && sessionId == callData().callId
             && callData().status in ['ringing', 'accepted'];
 
           allow create: if request.auth != null
+            && callId == 'active'
             && roomIsActive()
             && sessionId == callData().callId
             && callData().status in ['ringing', 'accepted']
